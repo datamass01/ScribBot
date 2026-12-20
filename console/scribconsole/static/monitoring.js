@@ -193,10 +193,16 @@ function renderComponents(s) {
       : `<p class="muted">Needs the bot.</p>`);
   const w = s.worker || {};
   const live = w.liveClips;
-  const worker = card("Transcription worker", w.reachable ? (w.queued ? pill("info", `${w.queued} queued`) : pill("ok", "ready")) : pill("err", "unreachable"),
+  // A worker the bot starts on demand (WORKER_AUTOSTART) runs with no window and is meant to be down
+  // while there's nothing to transcribe: that's "not running", not a fault, unless a session is recording.
+  const idle = !w.reachable && w.autostart && !(s.recordings || []).length;
+  const worker = card("Transcription worker",
+    w.reachable ? (w.queued ? pill("info", `${w.queued} queued`) : pill("ok", "ready")) : idle ? pill("info", "not running") : pill("err", "unreachable"),
     w.reachable ? rows([["Model", esc(w.model)], ["Device", esc(w.device)], ["Language", esc(w.language)], ["Queue", w.queued ?? "–"],
       ["Live clips", live ? `${live.done} done${live.failed ? `, <span class="error-text">${live.failed} failed</span>` : ""}` : "–"],
-      ["Latency", `${w.latencyMs} ms`]]) : `${rows([["URL", esc(w.url)]])}<p class="error-text">${esc(w.error)}</p>`);
+      ["Latency", `${w.latencyMs} ms`]])
+    : idle ? `${rows([["URL", esc(w.url)]])}<p class="muted">The bot starts it, with no window, when a recording starts or a session needs transcribing. Its log is <code>data/logs/worker-*.log</code>.</p>`
+    : `${rows([["URL", esc(w.url)]])}<p class="error-text">${esc(w.error)}</p>`);
   const l = s.llm || {};
   const manual = l.autoSummarize === false;
   // Ready: a summary could run now. AUTO_SUMMARIZE only decides when it runs (the Runs row), so a

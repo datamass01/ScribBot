@@ -45,6 +45,9 @@ function fakeSessions() {
       calls.push(`discord ${s.id} ${what} ${channelId ?? "-"}`);
       return { channelId: channelId ?? "t1", channelName: "table" };
     },
+    writeStoryFromConsole: async (s: SessionRow) => {
+      calls.push(`story ${s.id}`);
+    },
     reviseFromConsole: async (s: SessionRow, feedback: string) => {
       calls.push(`revise ${s.id} ${feedback}`);
     },
@@ -165,13 +168,29 @@ describe("Console admin API", () => {
     expect(fs.existsSync(sessionPaths(s.id).dir)).toBe(true);
   });
 
+  it("serves a picture the story shows, for the review preview, and nothing else", async () => {
+    const s = newSession();
+    const dir = path.join(sessionPaths(s.id).dir, "story");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "summary.story.md"), "# Tale\n\n![Banner: Tale](banner.png)\n\n## High level summary\n\nText.\n");
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    fs.writeFileSync(path.join(dir, "banner.png"), png);
+    fs.writeFileSync(path.join(dir, "other.png"), png);
+    const ok = await call("GET", `/admin/sessions/${s.id}/story/assets/banner.png`);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ name: "banner.png", type: "image/png", dataUrl: `data:image/png;base64,${png.toString("base64")}` });
+    expect((await call("GET", `/admin/sessions/${s.id}/story/assets/other.png`)).status).toBe(404); // not in the story
+    expect((await call("GET", `/admin/sessions/${s.id}/story/assets/lines.json`)).status).toBe(404);
+  });
+
   it("passes process, summarize and merge to the same code as the slash commands", async () => {
     const a = newSession();
     const b = newSession();
     expect((await call("POST", `/admin/sessions/${a.id}/process`, { retranscribe: true })).status).toBe(200);
     expect((await call("POST", `/admin/sessions/${a.id}/summarize`, {})).status).toBe(200);
+    expect((await call("POST", `/admin/sessions/${a.id}/story/write`, {})).status).toBe(200);
     expect((await call("POST", `/admin/sessions/${b.id}/merge`, { into: a.id })).body).toEqual({ ok: true, message: "merged" });
-    expect(sessions.calls).toEqual([`process ${a.id} retranscribe`, `summarize ${a.id}`, `merge ${b.id} into ${a.id}`]);
+    expect(sessions.calls).toEqual([`process ${a.id} retranscribe`, `summarize ${a.id}`, `story ${a.id}`, `merge ${b.id} into ${a.id}`]);
   });
 
   it("returns a refusal as a message and keeps serving (nothing escapes into the bot)", async () => {

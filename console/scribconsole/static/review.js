@@ -61,7 +61,7 @@ let state = null;
  * `onClose(changed)` is called when it's closed.
  */
 export async function openReview(el, sessionId, kind, { onClose, onDiscord } = {}) {
-  state = { el, sessionId, kind, onClose, onDiscord, data: null, draft: null, dirty: false, page: 0, poll: null, saving: false };
+  state = { el, sessionId, kind, onClose, onDiscord, data: null, draft: null, dirty: false, page: 0, poll: null, saving: false, images: {} };
   el.hidden = false;
   el.innerHTML = `<div class="muted">Loading…</div>`;
   el.onclick = onClick;
@@ -98,6 +98,7 @@ async function load({ keepDraft = false } = {}) {
   }
   if (state !== s) return;
   s.data = data;
+  s.images = {}; // the story may have a new banner since
   s.kind = "story";
   if (!keepDraft || !s.dirty) {
     s.draft = s.kind === "summary" ? clone(data.summary?.file.summary ?? null) : data.story?.file.markdown ?? "";
@@ -248,11 +249,26 @@ function previewPages() {
   const story = d.story.file;
   const title = s.draft.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? "Session summary";
   const assets = [...s.draft.matchAll(/!\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?\s*\)/g)].map((m) => m[1]);
+  fetchImages(assets);
+  const real = Object.fromEntries(assets.filter((n) => s.images[n]).map((n) => [n, s.images[n]]));
+  const missing = assets.filter((n) => !s.images[n]);
   return {
     name: title,
-    pages: buildStoryPages({ ...story, markdown: s.draft }, d.actors, placeholderImages(assets)),
-    note: story.assets?.length ? "Images are copied into Foundry's files on import; here they're shown as placeholders." : "",
+    pages: buildStoryPages({ ...story, markdown: s.draft }, d.actors, { ...placeholderImages(missing), ...real }),
+    note: missing.length ? "A picture that isn't saved next to the story yet is shown as a placeholder." : "",
   };
+}
+
+/** Loads each picture the story shows from the bot once (null: not there), then draws the preview again. */
+function fetchImages(names) {
+  const s = state;
+  for (const name of names) {
+    if (name in s.images) continue;
+    s.images[name] = null;
+    api("GET", `/api/admin/sessions/${encodeURIComponent(s.sessionId)}/story/assets/${encodeURIComponent(name)}`)
+      .then((r) => { if (state === s && r?.dataUrl) { s.images[name] = r.dataUrl; renderPreview(); } })
+      .catch(() => {});
+  }
 }
 
 function renderPreview() {

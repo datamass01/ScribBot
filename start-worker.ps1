@@ -5,6 +5,8 @@
 #   .\start-worker.ps1          # run the worker in the foreground
 #   .\start-worker.ps1 -Check   # load Whistle once first (downloads the weights on first use)
 #   .\start-worker.ps1 -NoRestart  # don't restart it when it crashes
+#   .\start-worker.ps1 -Headless   # no window to watch: this script's own messages go to
+#                                  # data\logs\worker-launch.log (the bot starts it this way)
 #
 # Supervised: a crash (non-zero exit, e.g. the model couldn't be reloaded after a CUDA fault)
 # restarts it after 5 s. On start it re-queues clips that weren't transcribed. Ctrl+C stops for good.
@@ -14,13 +16,37 @@
 
 param(
     [switch]$Check,
-    [switch]$NoRestart
+    [switch]$NoRestart,
+    [switch]$Headless
 )
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $workerDir = Join-Path $root "worker"
 $python = Join-Path $workerDir ".venv\Scripts\python.exe"
+
+# -Headless: started with no window (WORKER_AUTOSTART), so keep what this script says in
+# DATA_DIR\logs\worker-launch.log. The worker itself logs to worker-YYYY-MM-DD.log there.
+if ($Headless) {
+    $dataDir = Join-Path $root "data"
+    $envFile = Join-Path $root ".env"
+    if (Test-Path $envFile) {
+        $d = Select-String -Path $envFile -Pattern '^\s*DATA_DIR\s*=\s*(\S+)' | Select-Object -First 1
+        if ($d) {
+            $value = $d.Matches[0].Groups[1].Value.Trim('"', "'")
+            $dataDir = if ([IO.Path]::IsPathRooted($value)) { $value } else { Join-Path $root $value }
+        }
+    }
+    $launchLog = Join-Path (Join-Path $dataDir "logs") "worker-launch.log"
+    try {
+        $null = New-Item -ItemType Directory -Force (Split-Path $launchLog)
+        # Only this script's own lines land here; start afresh once it passes 1 MB.
+        if ((Test-Path $launchLog) -and (Get-Item $launchLog).Length -gt 1MB) { Remove-Item $launchLog -Force }
+        $null = Start-Transcript -Path $launchLog -Append
+    } catch {
+        # No log: run anyway, the worker's own log still works.
+    }
+}
 
 # --- Preflight -------------------------------------------------------------
 if (-not (Test-Path (Join-Path $root ".env"))) {
@@ -59,7 +85,7 @@ if ($line) { $workerUrl = $line.Matches[0].Groups[1].Value.Trim('"', "'").TrimEn
 
 try {
     $null = Invoke-RestMethod -Uri "$workerUrl/health" -TimeoutSec 2
-    Write-Host "[worker] A worker is already running at $workerUrl. Close its window first (or find it with: netstat -ano | findstr :7421)." -ForegroundColor Yellow
+    Write-Host "[worker] A worker is already running at $workerUrl. Stop it first: close its window, or (started by the bot, with no window) find it with: netstat -ano | findstr :7421" -ForegroundColor Yellow
     exit 1
 } catch {
     # Nothing answering: good, start one.
@@ -93,7 +119,7 @@ function Invoke-Supervised([string]$Name, [scriptblock]$Run) {
 }
 
 # --- Run -------------------------------------------------------------------
-$host.UI.RawUI.WindowTitle = "ScribBot worker ($workerUrl)"
+if (-not $Headless) { $host.UI.RawUI.WindowTitle = "ScribBot worker ($workerUrl)" }
 Push-Location $workerDir
 try {
     if ($Check) {

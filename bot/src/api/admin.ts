@@ -8,7 +8,7 @@ import { bus } from "../events.js";
 import { mergedInto, unusableReason } from "../merge.js";
 import { foundryActorsFile, sessionPaths, sessionRecordings } from "../paths.js";
 import { isProcessing, processingProgress, purgeExpiredAudio } from "../pipeline.js";
-import { findStoryFile, loadStory, storyPath } from "../story.js";
+import { findStoryFile, loadStory, storyAsset, storyPath } from "../story.js";
 import { announceStory, announceSummary, approve, reviewState, saveStoryEdit, saveSummaryEdit, StaleReviewError, type ReviewKind } from "../review.js";
 import { createProvider } from "../summarize/provider.js";
 import { listModels } from "../summarize/models.js";
@@ -33,6 +33,8 @@ export interface AdminSessions {
   startFromConsole(opts: { guildId: string; voiceChannelId: string; textChannelId: string; campaignId?: number }): Promise<SessionRow>;
   stopFromConsole(sessionId: string): Promise<SessionRow>;
   processFromConsole(session: SessionRow, opts: { summaryOnly?: boolean; retranscribe?: boolean }): Promise<void>;
+  /** `/scrib summarize what:story`: the LLM writes the story (the Console's Summary); runs in the background. */
+  writeStoryFromConsole(session: SessionRow): Promise<void>;
   /** `/scrib revise`: the LLM corrects the summary as `feedback` says; runs in the background. */
   reviseFromConsole(session: SessionRow, feedback: string): Promise<void>;
   /** Post the session's summary, story or transcript to a Discord text channel (the session's own by default). */
@@ -303,6 +305,15 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
   );
 
   app.post(
+    "/admin/sessions/:id/story/write",
+    handle(async (req: IdReq) => {
+      const s = usable(find(req.params.id));
+      await sessions.writeStoryFromConsole(s);
+      return { ok: true, session: summary(find(s.id)) };
+    }),
+  );
+
+  app.post(
     "/admin/sessions/:id/summary/import",
     handle((req: IdReq) => {
       const s = usable(find(req.params.id));
@@ -371,6 +382,20 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
   };
 
   app.get("/admin/sessions/:id/review", handle((req: IdReq) => reviewPayload(usable(find(req.params.id)))));
+
+  // A picture the story shows (its banner), for the review preview: only names the story references, as for Foundry.
+  const IMAGE_LIMIT = 15 * 1024 * 1024;
+  app.get(
+    "/admin/sessions/:id/story/assets/:name",
+    handle((req: FastifyRequest<{ Params: { id: string; name: string } }>) => {
+      const s = usable(find(req.params.id));
+      const asset = storyAsset(s.id, req.params.name);
+      if (!asset) throw new HttpError(404, "The story shows no such picture.");
+      const data = fs.readFileSync(asset.file);
+      if (data.length > IMAGE_LIMIT) throw new HttpError(413, "That picture is too large to preview.");
+      return { name: req.params.name, type: asset.type, dataUrl: `data:${asset.type};base64,${data.toString("base64")}` };
+    }),
+  );
 
   const SummaryEdit = z.object({ summary: z.unknown(), hash: z.string().optional() });
   app.put(

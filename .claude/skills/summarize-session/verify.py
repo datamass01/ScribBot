@@ -43,7 +43,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import layout  # noqa: E402  (section order and limits, shared with prepare.py)
 
-SECTIONS = layout.SECTIONS
 # Private life that must not reach the table summary (see PROMPT.md section 7).
 PRIVATE = re.compile(r"\b(wife|husband|girlfriend|boyfriend|daughter|son|kids?|dad|mom|mother|father|sick|stomach|"
                      r"illness|doctor|hospital|nyquil|smok(e|ing)|cigarette|beer|drunk|job|boss|thailand|phone call|"
@@ -78,6 +77,30 @@ def lcs(a: list[str], b: list[str]) -> int:
     return prev[-1]
 
 
+def party_descriptions(data: dict) -> list[str]:
+    """"Sparrow, a half-elf female Rogue 5" for each player character, from the Foundry sheets in lines.json."""
+    sheets = {a.get("name"): a for a in data.get("actorDetails", {}).get("party", [])}
+    rows = data.get("characterRows") or [{"character": c} for c in data.get("characters", [])]
+    out = []
+    for r in rows:
+        a = sheets.get(r["character"], {})
+        cls = layout.class_text(r.get("classes") or a.get("classes") or [])
+        what = " ".join(x for x in (a.get("race"), a.get("gender") or a.get("sex"), cls if cls != layout.UNKNOWN else "") if x)
+        out.append(f"{r['character']}, {'an' if what[:1].lower() in 'aeiou' else 'a'} {what}" if what else r["character"])
+    return out
+
+
+def write_image_prompt(story_path: Path, story: str, data: dict, campaign: str | None) -> None:
+    """Save the campaign's banner image prompt, filled in from the finished story, as story/image-prompt.md."""
+    source, prompt = layout.image_prompt(story, party_descriptions(data), campaign)
+    out = story_path.parent / "image-prompt.md"
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(prompt, encoding="utf-8")
+    tmp.replace(out)
+    print(f"image      {out} (from {source}): give it to an image generator, save the picture next to the story "
+          f"as banner.png, and put ![Banner](banner.png) on its own line under the title")
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -86,10 +109,16 @@ def main():
     ap.add_argument("--lines", type=Path)
     ap.add_argument("--real-name", action="append", default=[])
     ap.add_argument("--threshold", type=float, default=0.8)
+    ap.add_argument("--image-prompt", action="store_true",
+                    help="write story/image-prompt.md even when a check fails (the bot uses it for the banner picture)")
     args = ap.parse_args()
 
     data = json.loads((args.lines or args.story.parent / "lines.json").read_text(encoding="utf-8"))
     story = args.story.read_text(encoding="utf-8")
+    # The template the story was started from: its campaign's own, the shared one, or the skill's.
+    campaign = data.get("campaignFolder") or layout.campaign_folder_of(args.story.resolve())
+    template_path = layout.use(campaign)
+    SECTIONS = layout.SECTIONS
     lines = data["lines"]
     index = {l["id"]: i for i, l in enumerate(lines)}
 
@@ -129,16 +158,19 @@ def main():
             fails.append(f"section appears {n} times: ## {name}")
     extra = [h for h in found if h.lower() not in {s.lower() for s in SECTIONS}]
     for h in extra:
-        fails.append(f"unexpected section: ## {h} (sections are fixed; see template.md)")
+        fails.append(f"unexpected section: ## {h} (sections are fixed; see {template_path})")
     present = [h for h in low if h in {s.lower() for s in SECTIONS}]
     expected = [s.lower() for s in SECTIONS if s.lower() in present]
     if present != expected:
         fails.append("sections out of order: expected " + " → ".join(s for s in SECTIONS if s.lower() in present))
-    if not re.search(r"^---\s*$(?=\s*^##\s+At the table\s*$)", story, re.M | re.I):
-        warns.append('put a "---" line just before "## At the table" to separate the story from the table notes')
+    if layout.TABLE_SECTIONS and not re.search(rf"^---\s*$(?=\s*^##\s+{re.escape(layout.TABLE_SECTIONS[0])}\s*$)",
+                                               story, re.M | re.I):
+        warns.append(f'put a "---" line just before "## {layout.TABLE_SECTIONS[0]}" to separate the story from the table notes')
 
     summary = re.sub(r"\s+", " ", re.sub(r"\[L\d{4}\]", "", layout.section(story, "High level summary"))).strip()
-    if not summary:
+    if not layout.has_section("High level summary"):
+        pass
+    elif not summary:
         fails.append("High level summary is empty")
     elif len(summary) > layout.SUMMARY_MAX_CHARS:
         fails.append(f"High level summary is {len(summary)} characters; the limit is {layout.SUMMARY_MAX_CHARS}")
@@ -146,14 +178,15 @@ def main():
     roster = layout.section(story, "Characters in Session")
     head = re.search(r"^\|(.+)\|\s*$", roster, re.M)
     cols = [c.strip().lower() for c in head.group(1).split("|")] if head else []
-    if cols != [c.lower() for c in layout.CHARACTER_COLUMNS]:
+    has_roster = layout.has_section("Characters in Session")
+    if has_roster and cols != [c.lower() for c in layout.CHARACTER_COLUMNS]:
         fails.append("Characters in Session needs a table with columns: " + " | ".join(layout.CHARACTER_COLUMNS))
     rows = {}
     for r in re.findall(r"^\|(.+)\|\s*$", roster, re.M)[2:]:
         cells = [c.strip() for c in r.split("|")]
         if len(cells) == len(layout.CHARACTER_COLUMNS):
             rows[cells[0]] = cells
-    for want in data.get("characterRows", []):
+    for want in data.get("characterRows", []) if has_roster else []:
         got = rows.get(want["character"])
         if not got:
             fails.append(f"Characters in Session is missing {want['character']}")
@@ -168,7 +201,9 @@ def main():
     npcs = layout.section(story, "NPCs in Session")
     npc_head = re.search(r"^\|(.+)\|\s*$", npcs, re.M)
     npc_cols = [c.strip().lower() for c in npc_head.group(1).split("|")] if npc_head else []
-    if not npc_head and "none this session" not in npcs.lower():
+    if not layout.has_section("NPCs in Session"):
+        pass
+    elif not npc_head and "none this session" not in npcs.lower():
         fails.append("NPCs in Session needs a table with columns: " + " | ".join(layout.NPC_COLUMNS)
                      + ', or "None this session."')
     elif npc_head and npc_cols != [c.lower() for c in layout.NPC_COLUMNS]:
@@ -201,7 +236,8 @@ def main():
                     if e != layout.UNKNOWN and g != e:
                         fails.append(f"NPCs in Session: {name} {col} is '{g}', Foundry says '{e}'")
     objectives = layout.section(story, "Objectives Completed")
-    if not re.search(r"^- \S", objectives, re.M) and "none this session" not in objectives.lower():
+    if layout.has_section("Objectives Completed") and not re.search(r"^- \S", objectives, re.M) \
+            and "none this session" not in objectives.lower():
         fails.append('Objectives Completed is empty: list what the party achieved, or write "None this session."')
 
     # Notes from template.md are instructions to the writer, never content.
@@ -262,8 +298,10 @@ def main():
             warns.append(f"quote is the GM narrating ({lines[at]['id']}) but is attributed to {who}: "
                          f"tell it in the story instead, or attribute it to the NPC speaking: “{short}”")
 
-    # Story side: everything above "## At the table". It is told in character only.
-    table_at = re.search(r"^##\s+At the table\s*$", story, re.M | re.I)
+    # Story side: everything above the template's first table-side section ("## At the table").
+    # It is told in character only.
+    first_table = layout.TABLE_SECTIONS[0] if layout.TABLE_SECTIONS else None
+    table_at = first_table and re.search(rf"^##\s+{re.escape(first_table)}\s*$", story, re.M | re.I)
     story_side = story[:table_at.start()] if table_at else story
     table_side = story[table_at.start():] if table_at else ""
     # The character roster names each player on purpose; check it only for off-table names.
@@ -360,6 +398,8 @@ def main():
     for f in fails:
         print(f"FAIL  {f}")
     print("PASS" if not fails else f"{len(fails)} problem(s): fix the story and run verify.py again")
+    if not fails or args.image_prompt:
+        write_image_prompt(args.story, story, data, campaign)
     sys.exit(1 if fails else 0)
 
 

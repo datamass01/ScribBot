@@ -636,6 +636,40 @@
       "help": "Log a clip that has been transcribing longer than this (0 = never)."
     },
     {
+      "key": "WORKER_AUTOSTART",
+      "group": "Transcription",
+      "label": "Start the worker when there's work",
+      "type": "bool",
+      "default": "true",
+      "options": [
+        {
+          "value": "true",
+          "label": "Yes"
+        },
+        {
+          "value": "false",
+          "label": "No"
+        }
+      ],
+      "readBy": [
+        "bot",
+        "console"
+      ],
+      "help": "The bot starts the worker (start-worker.ps1, with no window; the Console's Monitoring tab shows whether it's running) when a recording starts or a session needs transcribing, instead of start.ps1 starting it up front. Only for a worker on this machine (WORKER_URL on 127.0.0.1 or localhost)."
+    },
+    {
+      "key": "WORKER_IDLE_EXIT_MINUTES",
+      "group": "Transcription",
+      "label": "Stop an idle worker after (minutes)",
+      "type": "number",
+      "default": "15",
+      "min": 0,
+      "readBy": [
+        "worker"
+      ],
+      "help": "The worker exits once it has had nothing queued or running for this long while the bot is down (0 = never). The bot starts it again when there's work."
+    },
+    {
       "key": "LLM_PROVIDER",
       "group": "Summaries",
       "live": true,
@@ -1362,6 +1396,7 @@
       "default": "127.0.0.1",
       "readBy": [
         "bot",
+        "worker",
         "console"
       ],
       "advanced": true,
@@ -1385,6 +1420,7 @@
       "max": 65535,
       "readBy": [
         "bot",
+        "worker",
         "console"
       ],
       "advanced": true,

@@ -226,7 +226,11 @@ textarea.story-md { min-height: 60vh; }
 .fvtt-titlebar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #23221d; color: #f0f0e0; font-size: 13px; }
 .fvtt-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fvtt-body { display: grid; grid-template-columns: 170px minmax(0, 1fr); background: var(--fv-paper);
-  background-image: linear-gradient(rgb(255 255 255 / .35), rgb(0 0 0 / .03)); max-height: calc(100vh - 170px); min-height: 360px; }
+  background-image: linear-gradient(rgb(255 255 255 / .35), rgb(0 0 0 / .03));
+  /* A fixed height, like Foundry's sheet window: the page and the page list scroll inside it. Without
+     it the grid row grows to fit a long page, which the frame's overflow: hidden then cuts off. */
+  height: max(360px, calc(100vh - 170px)); grid-template-rows: minmax(0, 1fr); }
+.fvtt-toc, .fvtt-page { min-height: 0; }
 .fvtt-toc { border-right: 1px solid var(--fv-edge); padding: 8px 6px; overflow: auto; display: grid; align-content: start; gap: 2px; background: rgb(0 0 0 / .04); }
 .fvtt-toc button { all: unset; cursor: pointer; display: flex; gap: 6px; padding: 5px 6px; border-radius: 3px; font-size: 13px; color: var(--fv-ink); }
 .fvtt-toc button .n { opacity: .55; min-width: 1.2em; }
@@ -252,6 +256,6 @@ textarea.story-md { min-height: 60vh; }
 @media (max-width: 980px) {
   .review-grid { grid-template-columns: minmax(0, 1fr); }
   .review-preview { position: static; }
-  .fvtt-body { grid-template-columns: minmax(0, 1fr); max-height: none; }
+  .fvtt-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 80vh; }
   .fvtt-toc { border-right: none; border-bottom: 1px solid var(--fv-edge); grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }
 }

@@ -7,7 +7,7 @@ import { isProcessing, processingProgress } from "../pipeline.js";
 import { mergedInto } from "../merge.js";
 import { resolveParticipant } from "../participants.js";
 import { readTimeline } from "../timeline.js";
-import { workerHealth } from "../worker-client.js";
+import { canAutostart, workerHealth } from "../worker-client.js";
 import { allowedOrigins } from "./origins.js";
 import { PipelineTracker } from "./pipeline.js";
 import { llmProblem, llmStatus } from "../summarize/readiness.js";
@@ -56,11 +56,13 @@ const pipelineTracker = new PipelineTracker();
 
 async function workerStatus() {
   const t0 = Date.now();
+  // autostart: the bot starts this worker when there's work, so "not reachable" can just mean idle.
+  const autostart = canAutostart();
   try {
     const health = await workerHealth(2000);
-    return { reachable: true, latencyMs: Date.now() - t0, url: config.workerUrl, ...health, error: null };
+    return { reachable: true, latencyMs: Date.now() - t0, url: config.workerUrl, autostart, ...health, error: null };
   } catch (err) {
-    return { reachable: false, latencyMs: null, url: config.workerUrl, error: (err as Error).message };
+    return { reachable: false, latencyMs: null, url: config.workerUrl, autostart, error: (err as Error).message };
   }
 }
 
@@ -171,7 +173,8 @@ export async function buildStatus(store: Store, sources: MonitorSources, foundry
   if (worker.reachable && "loadError" in worker && worker.loadError) {
     warnings.push(`The worker's speech-to-text model failed to load: ${worker.loadError}`);
   }
-  if (!worker.reachable) {
+  // A worker the bot starts on demand is meant to be down while there's nothing to transcribe.
+  if (!worker.reachable && (recordings.length || !canAutostart())) {
     warnings.push(
       recordings.length
         ? "Transcription worker is unreachable. Clips will wait on disk until it is back."

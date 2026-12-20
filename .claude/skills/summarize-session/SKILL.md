@@ -5,7 +5,7 @@ description: Write a high-fantasy, story-style summary of a recorded ScribBot ga
 
 # Summarize a ScribBot session as a story
 
-Two stdlib Python scripts do the parts a model is bad at, and one prompt does the part a model is good at. The skill's **`template.md`** is the story skeleton: its headings, in order, are the fixed sections, and each `<note>` says what goes there. A shared `layout.py` reads it and holds the 800-character summary limit and the table columns, so every story comes out in the same shape. Any LLM can be the writer: you, another agent, or a chat model the user pastes into.
+Two stdlib Python scripts do the parts a model is bad at, and one prompt does the part a model is good at. The skill's **`template.md`** (or the campaign's own `summary-template.md`) is the story skeleton: its headings, in order, are the fixed sections, and each `<note>` says what goes there. A shared `layout.py` reads it and holds the 800-character summary limit and the table columns, so every story comes out in the same shape. Any LLM can be the writer: you, another agent, or a chat model the user pastes into.
 
 1. `prepare.py` reads the session's outputs and writes an **evidence pack**. It drops Whisper hallucinations with a stated reason for each, tags table-talk, damage and item hints, merges Foundry rolls and combats, and numbers every line (`L0123`).
 2. The model follows **`PROMPT.md`** on the pack and fills in `summary.story.md`, which `prepare.py` starts from `template.md`. The sections always come in this order: **High level summary** (≤ 800 characters), **Characters in Session** (Character | Class(es) | Level | Player, pre-filled from Foundry), **NPCs in Session** (NPC | Race | Class(es) | Level | Part in the session, named NPCs only; monsters are Foes in Battles), **Objectives Completed**, The story, Major events, Battles, Iconic items and loot, Memorable quotes, Deeds of the party, Loose threads. Then, kept apart from the story, **At the table** (rulings, table agreements, follow-ups someone promised, tech problems, absences, with no private life) and **Chronicler's notes**. The rules that shape it:
@@ -22,6 +22,10 @@ Two stdlib Python scripts do the parts a model is bad at, and one prompt does th
 3. `verify.py` checks the result. Every section must be present exactly once and in order, the high level summary must fit in 800 characters, the character table must match Foundry, the NPC table must have the right columns, list no player character and match any Foundry sheet, objectives can't be empty, quotes must be verbatim and must not come from dropped lines, the document may contain no line IDs, "The story" may have no subheadings, and a fantasy story fails on engineering or game-mechanics words outside quotes. The story side may contain no real names and no damage, hit-point or dice numbers. Names of people not at the table fail anywhere. Mentions of players or the GM on the story side, private life in "At the table", and an NPC row named only by creature kind or role ("Duergar Taskmaster") get a warning. Fix and re-run until it prints `PASS`.
 
 Paths below are relative to the repo root. The skill lives in `.claude/skills/summarize-session/`.
+
+## The campaign's own prompt, template and image prompt
+
+`PROMPT.md`, `template.md` and `IMAGE_PROMPT.md` are the defaults. A campaign can have its own, edited on the Console's **Campaign** tab under **Summary writing** and saved as `campaign/<campaign folder>/summary-prompt.md`, `summary-template.md` and `image-prompt.md`. Without its own copy, a campaign uses the shared file in `campaign/`, then the default. `prepare.py` and `verify.py` pick the session's campaign's files (`layout.use()`), print which ones they used, and drop `<!-- comments -->` from them. When the campaign has its own files, **read and follow those** instead of the skill's `PROMPT.md` and `template.md`. The checks that belong to one section (summary length, the character and NPC tables, objectives) run only when the template has that section.
 
 ## Run it (agent path)
 
@@ -63,13 +67,14 @@ Output goes to the session's `story/` folder, `data/campaigns/<world>/sessions/<
 | `pack.md` | The whole session for the model, about 12k tokens for 55 minutes |
 | `chunks/NN.md` | The same stream in self-contained parts, for small-context models |
 | `noise.md` | Every dropped line and why. Rescue a line only if the story needs it |
-| `summary.story.md` | The story to write: the skill's `template.md` with the byline, the Foundry character table and the Deeds rows filled in. Created only when it doesn't exist, so re-running `prepare.py` never overwrites a story. To start over, rename or delete it and re-run |
+| `summary.story.md` | The story to write: the template (the campaign's `summary-template.md`, else the skill's `template.md`) with the byline, the Foundry character table and the Deeds rows filled in. Created only when it doesn't exist, so re-running `prepare.py` never overwrites a story. To start over, rename or delete it and re-run |
 | `lines.json` | Input for `verify.py` (also holds the Foundry sheet details used, under `actorDetails`) |
-| `prompt-full.md` | `PROMPT.md`, `pack.md` and the filled-in template in one file, to paste into any chat model |
+| `prompt-full.md` | The prompt (the campaign's `summary-prompt.md`, else `PROMPT.md`), `pack.md` and the filled-in template in one file, to paste into any chat model |
+| `image-prompt.md` | Written by `verify.py` on `PASS`: the campaign's banner image prompt with the story's title, summary and party filled in |
 
 Then write the story:
 
-1. Read `.claude/skills/summarize-session/PROMPT.md` and the session's `story/pack.md` in full (`prepare.py` prints where it wrote it).
+1. Read the prompt `prepare.py` printed (`prompt …`: the campaign's `summary-prompt.md`, else `PROMPT.md`) and the session's `story/pack.md` in full (`prepare.py` prints where it wrote it).
 2. Fill in every section of the session's `story/summary.story.md`, replacing each `<note>`. Keep the headings and their order exactly as they are.
 3. Verify it:
 
@@ -77,7 +82,9 @@ Then write the story:
 python .claude/skills/summarize-session/verify.py data/campaigns/erat/sessions/2026-11-01-6ae0bcc6/story/summary.story.md
 ```
 
-The command exits 0 with `PASS`. It lists the source line of every verified quote, so a reviewer can check them against the pack. Each `FAIL` names what to fix. `WARN` lines (a quote that reads like a described action, a quote from a mechanics line, an overlong paragraph) are worth fixing but don't fail the run.
+The command exits 0 with `PASS`. It then writes `story/image-prompt.md`: the campaign's image prompt (`image-prompt.md`, else `IMAGE_PROMPT.md`) with the story's title, high level summary and party filled in.
+
+4. **Banner picture (optional).** If you can generate images, or the user wants to, give `story/image-prompt.md` to the image generator, save the picture next to the story as `banner.png`, and add `![Banner](banner.png)` on its own line under the title. Otherwise tell the user the prompt is there. Never send it anywhere without asking: it holds the story's summary. It lists the source line of every verified quote, so a reviewer can check them against the pack. Each `FAIL` names what to fix. `WARN` lines (a quote that reads like a described action, a quote from a mechanics line, an overlong paragraph) are worth fixing but don't fail the run.
 
 **Interrupted game recorded as two sessions** (bot crash, then a new `/scrib start`): pass both, e.g. `prepare.py 12 13` once #13 has stopped (tested on #10 and #11). They're stitched in time order into one story. It inserts a `[RECORDING RESUMED …]` marker (a session already joined with `/scrib merge` gets a `[RECORDING GAP …]` marker from its merge line) and de-duplicates the chat logs, which overlap. The story bridges the gap from what comes before and after and never mentions it; the gap is noted only in "Chronicler's notes" and "At the table".
 
@@ -138,7 +145,8 @@ If `prepare.py` warns `no class/level from Foundry for …`, or the details tabl
 
 | Symptom | Fix |
 |---|---|
-| `FAIL sections out of order` / `unexpected section` | Restore the headings from the skill's `template.md`. The headings and their order are fixed in the skill's `template.md`; change them there, not in a story |
+| `FAIL sections out of order` / `unexpected section` | Restore the headings from the template `verify.py` names (the campaign's `summary-template.md`, else the skill's `template.md`). Change the sections there, on the Console's Campaign tab, not in a story. A story started from an older template keeps its sections: rename it and re-run `prepare.py` to start over |
+| `…summary-template.md: needs …` / `unknown placeholder(s)` | The campaign's template can't be used. Fix it on the Console's Campaign tab (it says what's wrong when you save), or **Reset to default** |
 | `FAIL High level summary is N characters` | Cut it to 800 or fewer, spaces included. Detail belongs in "The story" |
 | `FAIL engineering or game-mechanics wording` | Retell it in the world's words ("the ward awoke", not "the trap triggered"). For a sci-fi campaign, run `prepare.py … --style sci-fi` |
 | `FAIL Characters in Session: … Foundry says …` | Copy the row from the pack's "Characters in Session" table. If Foundry is wrong, fix the sheet, let it re-sync, and re-run `prepare.py` |

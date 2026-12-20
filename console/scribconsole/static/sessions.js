@@ -94,6 +94,15 @@ async function refresh() {
 }
 
 // ---------- what each session can do, and why not
+/** Why the LLM can't write a summary right now (from /status), or null. */
+const llmProblem = () => {
+  const l = status?.llm;
+  if (!l || status?.monitor?.bot !== "online") return null;
+  if (l.credentialsError) return l.credentialsError;
+  if (!l.credentials) return "No LLM credentials (Configuration → Summaries).";
+  if (!l.model) return "No LLM model set (Configuration → Summaries).";
+  return null;
+};
 
 function actionsFor(s) {
   const off = readOnly ? "Start the bot to change sessions." : null;
@@ -112,6 +121,9 @@ function actionsFor(s) {
       why: off || busy || merged || (s.audioPurged ? "The audio was deleted after transcription." : null) },
     // The summary shown here is the summarize-session skill's write-up (the story files on disk);
     // the bot's older structured summary isn't offered here.
+    { act: "write-story", label: s.hasStory ? "Rewrite summary…" : "Write summary",
+      hint: "The LLM writes the summary from the transcript and chat log, then it's checked. Takes a few minutes.",
+      why: off || busy || merged || (!s.hasTranscript ? "No transcript yet." : llmProblem()) },
     { act: "review-story", label: needsReview(s, "story") ? "Review summary for Foundry…" : "Review and edit summary…",
       hint: "See the summary as Foundry will, correct it, then approve it.",
       why: off || merged || (!s.hasStory ? "No summary yet." : null) },
@@ -156,6 +168,11 @@ function primaryFor(s) {
   if (s.status === "failed" && s.mergedInto == null) return `<button data-act="process" data-id="${esc(s.id)}">Resume</button>`;
   if (s.mergedInto == null) {
     if (needsReview(s, "story")) return `<button class="primary" data-act="review-story" data-id="${esc(s.id)}" title="See the summary as Foundry will, correct it, and approve it">Review</button>`;
+    if (!s.hasStory && s.hasTranscript) {
+      const why = llmProblem();
+      return `<button class="primary" data-act="write-story" data-id="${esc(s.id)}" ${why ? "disabled" : ""}
+        title="${esc(why || "The LLM writes the summary from the transcript and chat log. Takes a few minutes.")}">Summarize</button>`;
+    }
   }
   return "";
 }
@@ -254,6 +271,7 @@ async function onClick(e) {
     case "stop": return s && stop(s);
     case "process": return s && run(s, "process", {}, `Processing session ${s.number}…`);
     case "retranscribe": return s && retranscribe(s);
+    case "write-story": return s && writeStory(s);
     case "review-story": return s && review(s, "story");
     case "discord": return s && postToDiscord(s);
     case "post-story": return s && post(s, "story");
@@ -295,6 +313,18 @@ async function run(s, action, body, okText) {
   return r;
 }
 
+/** The LLM writes the session's summary (the story write-up) in the background; the row shows "summarizing" meanwhile. */
+async function writeStory(s) {
+  if (s.hasStory) {
+    const ok = await confirmDialog(`Rewrite session ${s.number}'s summary?`,
+      `<p>The LLM writes a new summary from the transcript. The current one, with any edits, is kept in the session's
+        <code>story\\previous\\</code> folder.</p>${s.storyJournalAt || s.storySentAt
+        ? "<p>The version already in Foundry stays there until you approve and post the new one.</p>" : ""}`, { ok: "Rewrite" });
+    if (!ok) return;
+  }
+  await run(s, "story/write", {}, `Writing session ${s.number}'s summary. This takes a few minutes; Review appears when it's ready.`);
+}
+
 async function stop(s) {
   const ok = await confirmDialog(`Stop recording session ${s.number}?`,
     "<p>The bot leaves the voice channel, posts in the session's text channel, then transcribes the recording.</p>", { ok: "Stop recording", danger: true });
@@ -330,7 +360,7 @@ async function postToDiscord(s, preselect) {
   }
   const guild = guilds.find((g) => g.id === s.guildId);
   if (!guild) return toast("The bot isn't in this session's Discord server (or isn't logged in).", "err");
-  if (!guild.text.length) return toast("The bot can't post in any text channel of that server.", "err");
+  if (!guild.text.length) return toast("The bot can't post in any channel of that server.", "err");
   const kinds = [
     ["story", "Summary", s.hasStory, "attached as Markdown"],
     ["transcript", "Transcript", s.hasTranscript, "the whole session, attached as Markdown"],
@@ -342,12 +372,21 @@ async function postToDiscord(s, preselect) {
       ${kinds.map(([k, label, , hint]) => `<label class="check"><input type="radio" name="what" value="${k}" ${k === pick ? "checked" : ""}>
         ${esc(label)}${esc(review(k))} <small class="muted">${esc(hint)}</small></label>`).join("")}</fieldset>
     <label class="field"><span>Channel</span><select name="channelId">
-      ${guild.text.map((t) => `<option value="${esc(t.id)}" ${t.id === s.textChannelId ? "selected" : ""}>#${esc(t.name)}</option>`).join("")}</select>
+      ${channelOptions(guild.text, s.textChannelId)}</select>
       <small>Everyone who can read the channel sees it.</small></label>
     <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Post</button></div></form>`);
   if (!r) return;
   await attempt(() => api("POST", `/api/admin/sessions/${encodeURIComponent(s.id)}/discord`, r.data),
     (x) => `Posted to #${x.channelName}.`);
+}
+
+/** `<option>`s for the channels the bot can post in: voice channels' chat first (preferred), then text channels. */
+function channelOptions(channels, selected) {
+  const opt = (t, prefix) => `<option value="${esc(t.id)}" ${t.id === selected ? "selected" : ""}>${prefix}${esc(t.name)}</option>`;
+  const voice = channels.filter((t) => t.kind === "voice");
+  const text = channels.filter((t) => t.kind !== "voice");
+  const group = (label, list, prefix) => list.length ? `<optgroup label="${label}">${list.map((t) => opt(t, prefix)).join("")}</optgroup>` : "";
+  return group("Voice channel chat", voice, "🔊 ") + group("Text channels", text, "#");
 }
 
 async function merge(s) {
@@ -433,7 +472,7 @@ async function newRecording() {
     const who = v.members.length ? `${v.members.length}: ${v.members.map((m) => m.name).join(", ")}` : "empty";
     return `<option value="${esc(v.id)}" ${v.canJoin ? "" : "disabled"}>${esc(v.name)} (${esc(who)})${v.canJoin ? "" : " · no permission"}</option>`;
   }).join("");
-  const textOptions = (g) => g.text.map((t) => `<option value="${esc(t.id)}" ${t.id === g.lastTextChannelId ? "selected" : ""}>#${esc(t.name)}</option>`).join("");
+  const textOptions = (g, selected) => channelOptions(g.text, selected);
   const pick = (g) => [...g.voice].filter((v) => v.canJoin).sort((a, b) => b.members.length - a.members.length)[0]?.id;
   const r = await openDialog(`<form><h3>New recording</h3>
     <label class="field" ${guilds.length > 1 ? "" : "hidden"}><span>Server</span><select name="guildId" id="nr-guild">
@@ -442,7 +481,7 @@ async function newRecording() {
       ${campaigns.map((c) => `<option value="${c.id}" ${c.isDefault ? "selected" : ""}>${esc(c.name)}${c.worldId ? "" : " (no Foundry world yet)"}</option>`).join("")}
       </select><small>Numbered and filed under this campaign, with its character mappings. The default is the campaign being played (Campaign tab).</small></label>` : ""}
     <label class="field"><span>Voice channel</span><select name="voiceChannelId" id="nr-voice" required></select></label>
-    <label class="field"><span>Text channel for notices</span><select name="textChannelId" id="nr-text" required></select>
+    <label class="field"><span>Channel for notices</span><select name="textChannelId" id="nr-text" required></select>
       <small>The recording notice is posted here, as <code>/scrib start</code> would, so everyone knows they're being recorded.</small></label>
     <p class="notice warn small" style="margin:0">Make sure everyone at the table has agreed to be recorded.</p>
     <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">● Start recording</button></div></form>`,
@@ -453,7 +492,11 @@ async function newRecording() {
         dlg.querySelector("#nr-voice").innerHTML = voiceOptions(g);
         const best = pick(g);
         if (best) dlg.querySelector("#nr-voice").value = best;
-        dlg.querySelector("#nr-text").innerHTML = textOptions(g);
+        // Default to the chosen voice channel's own chat, then the channel this server used last time.
+        const chat = (id) => g.text.some((t) => t.id === id) ? id : null;
+        const voiceSel = dlg.querySelector("#nr-voice");
+        dlg.querySelector("#nr-text").innerHTML = textOptions(g, chat(voiceSel.value) ?? g.lastTextChannelId);
+        voiceSel.onchange = () => { if (chat(voiceSel.value)) dlg.querySelector("#nr-text").value = voiceSel.value; };
         dlg.querySelector("button.primary").disabled = Boolean(g.recording);
         dlg.querySelector("button.primary").title = g.recording ? `Already recording session ${g.recording.number} in this server.` : "";
       };

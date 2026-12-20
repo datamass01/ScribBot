@@ -65,6 +65,7 @@ function fakeSessions() {
     startFromConsole: unused,
     stopFromConsole: unused,
     processFromConsole: async () => {},
+    writeStoryFromConsole: async () => {},
     reviseFromConsole: async (s: SessionRow, feedback: string) => void calls.push(`revise ${s.id} ${feedback}`),
     postToDiscord: async () => ({ channelId: "t1", channelName: "table" }),
     mergeInto: () => "",

@@ -77,8 +77,17 @@ wait_child() {
 }
 
 # --- Worker ----------------------------------------------------------------
+# WORKER_AUTOSTART (default on) and a worker on this machine: the bot starts it when there's work,
+# and it exits by itself once idle with the bot down (WORKER_IDLE_EXIT_MINUTES).
+autostart="$(env_value WORKER_AUTOSTART | tr '[:upper:]' '[:lower:]')"
+case "$worker_url" in
+  http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*|http://127.0.0.1|http://localhost) local_worker=1 ;;
+  *) local_worker=0 ;;
+esac
 if worker_up; then
   say "Worker already running at $worker_url"
+elif [ "$local_worker" = 1 ] && ! printf '%s' "$autostart" | grep -Eq '^(false|0|no|off)$'; then
+  say "The bot starts the worker when there's work (WORKER_AUTOSTART)"
 else
   say "Starting worker..."
   worker_args=()

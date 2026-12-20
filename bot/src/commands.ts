@@ -9,6 +9,7 @@ import {
   SlashCommandBuilder,
   type AutocompleteInteraction,
   type Client,
+  type GuildBasedChannel,
   type SendableChannels,
   type VoiceBasedChannel,
 } from "discord.js";
@@ -24,12 +25,13 @@ import { recordingNotice } from "./notice.js";
 import { foundryActorsFile, sessionPaths } from "./paths.js";
 import { linksToWrite, unlink, type RosterLink } from "./links.js";
 import { formatGap, mergeSessions } from "./merge.js";
-import { isProcessing, makeLiveTranscriber, processBlocker, processSession, reviseSession } from "./pipeline.js";
+import { isProcessing, makeLiveTranscriber, processBlocker, processSession, reviseSession, writeStorySession } from "./pipeline.js";
+import type { StoryWriteResult } from "./story-write.js";
 import { SessionRecorder, type RecorderOptions } from "./recorder.js";
 import { SHUTDOWN_NOTE, defaultSessionToProcess, lastActivityMs } from "./recovery.js";
 import { readTimeline } from "./timeline.js";
 import type { SummaryFile } from "./summarize/schema.js";
-import { backlogMinutes, workerHealth } from "./worker-client.js";
+import { backlogMinutes, canAutostart, ensureWorker, workerHealth } from "./worker-client.js";
 import { findStoryFile, loadStory } from "./story.js";
 import { readSummaryFile } from "./summarize/summarize.js";
 import { announceStory, announceSummary, approve, reviewState, type ReviewKind } from "./review.js";
@@ -85,7 +87,13 @@ export const scribCommand = new SlashCommandBuilder()
     s
       .setName("summarize")
       .setDescription("Re-run only the AI summary (e.g. after editing campaign context)")
-      .addStringOption((o) => o.setName("session").setDescription("Session number (default: latest)")),
+      .addStringOption((o) => o.setName("session").setDescription("Session number (default: latest)"))
+      .addStringOption((o) =>
+        o
+          .setName("what")
+          .setDescription("Default: summary. story: the story write-up the Console shows as the Summary")
+          .addChoices({ name: "summary", value: "summary" }, { name: "story", value: "story" }),
+      ),
   )
   .addSubcommand((s) =>
     s
@@ -248,12 +256,17 @@ export class CommandHandler {
    * Shared by `/scrib start` and the Console; the callers check permissions first.
    */
   private async beginRecording(guildId: string, voice: VoiceBasedChannel, textChannelId: string | null, campaignId?: number) {
-    // Warn early (but still record) if the worker is down: transcription can run later.
+    // Clips are coming: start a local worker now (WORKER_AUTOSTART) so the model is loaded for the first
+    // one. Otherwise warn early (but still record) if it's down: transcription can run later.
     let workerNote = "";
-    try {
-      await workerHealth();
-    } catch {
-      workerNote = "\n⚠️ The transcription worker is not reachable right now; start it before `/scrib stop`.";
+    if (canAutostart()) {
+      void ensureWorker();
+    } else {
+      try {
+        await workerHealth();
+      } catch {
+        workerNote = "\n⚠️ The transcription worker is not reachable right now; start it before `/scrib stop`.";
+      }
     }
 
     const id = `${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}`;
@@ -640,7 +653,7 @@ export class CommandHandler {
       const h = await workerHealth();
       lines.push(`Worker: ✅ ${h.model} on ${h.device}`);
     } catch {
-      lines.push("Worker: ❌ unreachable");
+      lines.push(canAutostart() ? "Worker: 💤 not running (starts when there's work)" : "Worker: ❌ unreachable");
     }
     lines.push(`Summarizer: ${config.llm.provider}${config.llm.model ? ` / ${config.llm.model}` : ""}`);
     lines.push(`Foundry roster: ${this.store.getRoster().length} user(s) synced`);
@@ -794,6 +807,12 @@ export class CommandHandler {
     const session = ref ? this.store.findSession(i.guildId, ref) : defaultSessionToProcess(this.store.listSessions(1000), i.guildId);
     if (!session) throw new Error(ref ? "No such session." : "No finished session to process.");
     const retranscribe = !summaryOnly && (i.options.getBoolean("retranscribe") ?? false);
+    if (summaryOnly && i.options.getString("what") === "story") {
+      await this.checkWriteStory(session);
+      await i.reply(`📜 Writing session ${session.number}'s story… This takes a few minutes; I'll say here when it's ready.`);
+      this.runStoryWrite(session.id, i.channelId);
+      return;
+    }
     await this.checkProcess(session, summaryOnly, retranscribe);
 
     await i.reply(`🔄 ${summaryOnly ? "Summarizing" : "Processing"} session ${session.number}${retranscribe ? " (re-transcribing)" : ""}…`);
@@ -814,6 +833,45 @@ export class CommandHandler {
       const problem = await llmConfigProblem();
       if (problem) throw new Error(problem);
     }
+  }
+
+  /** Why writing the story would be refused, thrown. Shared by `/scrib summarize what:story` and the Console. */
+  private async checkWriteStory(session: SessionRow) {
+    const blocker = processBlocker(session);
+    if (blocker) throw new Error(blocker);
+    if (session.status === "recording") throw new Error(`Session ${session.number} is still recording.`);
+    if (session.deleted_at) throw new Error(`Session ${session.number} is in the trash. Restore it first.`);
+    if (!fs.existsSync(sessionPaths(session.id).transcriptJson)) {
+      throw new Error("That session has no transcript yet; use `/scrib process` first.");
+    }
+    const problem = await llmConfigProblem();
+    if (problem) throw new Error(problem);
+  }
+
+  private runStoryWrite(sessionId: string, channelId: string | null) {
+    void writeStorySession(this.store, sessionId, {
+      notify: (text) => this.send(channelId, text),
+      onStory: (r) => this.storyNotice(channelId, r),
+    }).catch(() => {
+      // already reported via notify
+    });
+  }
+
+  /** As `summaryNotice`: the table hears the story is ready, never its text. */
+  private async storyNotice(channelId: string | null, r: StoryWriteResult) {
+    const next = config.reviewBeforeFoundry
+      ? "It's waiting for review in the ScribBot Console before it goes to Foundry."
+      : "Send it to Foundry from the Console or with `/scrib story`.";
+    const left = r.checked && !r.pass ? ` verify.py still finds ${r.failures.length} problem(s); the Console lists them.` : "";
+    const banner = r.banner.file ? " It has a banner picture." : r.banner.asked ? ` ${r.banner.note}` : "";
+    await this.tell(channelId, `📜 Session ${r.sessionNumber}'s story is written (${r.model}). ${next}${left}${banner}`);
+  }
+
+  /** "Write summary" in the Console: `/scrib summarize what:story`; the result is posted in the session's text channel. */
+  async writeStoryFromConsole(session: SessionRow) {
+    await this.checkWriteStory(session);
+    console.log(`[commands] session ${session.number}: story requested from the Console`);
+    this.runStoryWrite(session.id, session.text_channel_id);
   }
 
   private async story(i: ChatInputCommandInteraction<"cached">) {
@@ -953,13 +1011,24 @@ export class CommandHandler {
           canJoin: botCanJoin(c, me),
           members: c.members.filter((m) => !m.user.bot).map((m) => ({ id: m.id, name: m.displayName })),
         }));
-      const text = g.channels.cache
+      // Voice channels have their own text chat; they're listed first (the table is already there),
+      // then the text channels.
+      const canPost = (c: GuildBasedChannel) => {
+        const perms = me ? c.permissionsFor(me) : null;
+        return Boolean(perms?.has(PermissionFlagsBits.ViewChannel) && perms.has(PermissionFlagsBits.SendMessages));
+      };
+      const byPosition = (a: { rawPosition: number }, b: { rawPosition: number }) => a.rawPosition - b.rawPosition;
+      const voiceChat = g.channels.cache
+        .filter((c) => c.type === ChannelType.GuildVoice || c.type === ChannelType.GuildStageVoice)
+        .filter(canPost)
+        .sort(byPosition)
+        .map((c) => ({ id: c.id, name: c.name, kind: "voice" as const }));
+      const textOnly = g.channels.cache
         .filter((c) => c.type === ChannelType.GuildText)
-        .filter((c) => {
-          const perms = me ? c.permissionsFor(me) : null;
-          return Boolean(perms?.has(PermissionFlagsBits.ViewChannel) && perms.has(PermissionFlagsBits.SendMessages));
-        })
-        .map((c) => ({ id: c.id, name: c.name }));
+        .filter(canPost)
+        .sort(byPosition)
+        .map((c) => ({ id: c.id, name: c.name, kind: "text" as const }));
+      const text = [...voiceChat, ...textOnly];
       const recording = this.recordings.get(g.id);
       return {
         id: g.id,

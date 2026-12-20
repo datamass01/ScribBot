@@ -5,6 +5,8 @@
 #   ./start-worker.sh              # run the worker in the foreground
 #   ./start-worker.sh --check      # load Whistle once first (downloads the weights on first use)
 #   ./start-worker.sh --no-restart # don't restart it when it crashes
+#   ./start-worker.sh --headless   # no terminal: this script's own messages go to
+#                                  # data/logs/worker-launch.log (the bot starts it this way)
 #
 # Supervised: a crash (non-zero exit, e.g. the model couldn't be reloaded after a CUDA fault)
 # restarts it after 5 s. Exit code 75 (the Console's Restart worker) starts it again at once.
@@ -18,12 +20,13 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 worker_dir="$root/worker"
 python="$worker_dir/.venv/bin/python"
 
-check=0 no_restart=0
+check=0 no_restart=0 headless=0
 for arg in "$@"; do
   case "$arg" in
     --check)      check=1 ;;
     --no-restart) no_restart=1 ;;
-    -h|--help)    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --headless)   headless=1 ;;
+    -h|--help)    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "[worker] Unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -37,6 +40,21 @@ env_value() {
   sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*)$/\1/p" "$root/.env" | tail -n1 \
     | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
 }
+
+# --headless: started with no terminal (WORKER_AUTOSTART), so keep what this script says in
+# DATA_DIR/logs/worker-launch.log. The worker itself logs to worker-YYYY-MM-DD.log there.
+if [ "$headless" = 1 ]; then
+  data_dir="$( [ -f "$root/.env" ] && env_value DATA_DIR )"
+  data_dir="${data_dir:-./data}"
+  case "$data_dir" in /*) ;; *) data_dir="$root/$data_dir" ;; esac
+  launch_log="$data_dir/logs/worker-launch.log"
+  if mkdir -p "$data_dir/logs" 2>/dev/null; then
+    # Only this script's own lines land here; start afresh once it passes 1 MB.
+    [ -f "$launch_log" ] && [ "$(wc -c <"$launch_log")" -gt 1048576 ] && rm -f "$launch_log"
+    exec >>"$launch_log" 2>&1
+    echo "--- $(date '+%Y-%m-%d %H:%M:%S') started by the bot ---"
+  fi
+fi
 
 # --- Preflight -------------------------------------------------------------
 [ -f "$root/.env" ] || fail "No .env found. Run ./install.sh, or copy .env.example to .env and fill it in."

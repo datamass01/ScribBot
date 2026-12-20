@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { CLI_DEFAULT_MODELS } from "./defaults.js";
-import { LLMError, type JsonRequest, type LLMProvider } from "./provider.js";
+import { LLMError, type ImageExt, type ImageResult, type JsonRequest, type LLMProvider } from "./provider.js";
 
 /**
  * Summaries through a coding-agent CLI signed in with the user's own subscription: OpenAI Codex
@@ -69,7 +69,7 @@ interface Adapter {
   failureOnStdout?: string;
   invocation(
     req: JsonRequest<z.ZodType>,
-    opts: { model?: string; schemaFile: string; schemaJson: string; dir: string; text: string },
+    opts: { model?: string; schemaFile: string; schemaJson: string; dir: string; text: string; image?: boolean },
   ): Invocation;
 }
 
@@ -77,9 +77,11 @@ const ADAPTERS: Record<CliAgentKind, Adapter> = {
   codex: {
     bin: "codex",
     defaultModel: CLI_DEFAULT_MODELS.codex,
-    invocation(req, { model, schemaFile, dir, text }) {
+    invocation(req, { model, schemaFile, dir, text, image }) {
       const out = path.join(dir, "last-message.json");
-      const args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never"];
+      // A picture: Codex's image tool, and its commands may write only in this empty temp folder (to save the file).
+      const sandbox = image ? ["--sandbox", "workspace-write", "--enable", "image_generation"] : ["--sandbox", "read-only"];
+      const args = ["exec", "--skip-git-repo-check", "--ephemeral", ...sandbox, "--color", "never"];
       args.push("--output-schema", schemaFile, "-o", out);
       if (model) args.push("-m", model);
       if (req.effort) args.push("-c", `model_reasoning_effort="${req.effort}"`);
@@ -131,13 +133,15 @@ const ADAPTERS: Record<CliAgentKind, Adapter> = {
     bin: "grok",
     defaultModel: CLI_DEFAULT_MODELS["grok-cli"],
     failureOnStdout: '"type":"error"',
-    invocation(req, { model, schemaJson, dir, text }) {
+    invocation(req, { model, schemaJson, dir, text, image }) {
       // The prompt goes in a file: grok's single-turn mode doesn't read stdin.
       const promptFile = path.join(dir, "prompt.txt");
       writeFileSync(promptFile, text, "utf8");
       const args = ["--prompt-file", promptFile, "--output-format", "json", "--json-schema", schemaJson];
-      // No tools, web search, subagents or plan mode, and nothing that asks for permission is run.
-      args.push("--tools=", "--disable-web-search", "--no-subagents", "--no-plan", "--permission-mode", "dontAsk");
+      // No tools, web search, subagents or plan mode, and nothing that asks for permission is run. For a
+      // picture its own tools stay on (an image tool, if it has one), with file edits accepted in its temp folder.
+      if (image) args.push("--disable-web-search", "--no-subagents", "--no-plan", "--permission-mode", "acceptEdits");
+      else args.push("--tools=", "--disable-web-search", "--no-subagents", "--no-plan", "--permission-mode", "dontAsk");
       if (model) args.push("-m", model);
       if (req.effort) args.push("--effort", req.effort);
       return {
@@ -261,6 +265,36 @@ export class CliAgentProvider implements LLMProvider {
     }
   }
 
+  /**
+   * Asks the CLI to make a picture with its own image tool and save it in an empty temp folder; the
+   * picture is read back from there and checked to be an image. A CLI without one (Claude Code, which
+   * runs with no tools) answers that it can't. Nothing is drawn any other way.
+   */
+  async generateImage(prompt: string): Promise<ImageResult> {
+    const dir = await mkdtemp(path.join(tmpdir(), `scribbot-${this.name}-image-`));
+    try {
+      const schemaFile = path.join(dir, "schema.json");
+      const { $schema: _ignored, ...schema } = z.toJSONSchema(ImageAnswer, { target: "draft-7" }) as Record<string, unknown>;
+      const schemaJson = JSON.stringify(schema);
+      await writeFile(schemaFile, schemaJson);
+      const req = { system: "", prompt, schema: ImageAnswer, schemaName: "banner_image", effort: "low" as const };
+      const text = imageRequestText(prompt, path.join(dir, IMAGE_FILE));
+      const call = this.adapter.invocation(req, { model: this.configuredModel, schemaFile, schemaJson, dir, text, image: true });
+      const stdout = await this.run(call.args, call.stdin, dir);
+      const answer = parseJson(await call.result(stdout), ImageAnswer, `${this.name} (banner_image)`);
+      // Only files in its own folder: a name pointing elsewhere is never read.
+      for (const name of new Set([IMAGE_FILE, path.basename(answer.file || IMAGE_FILE)])) {
+        const data = await readFile(path.join(dir, name)).catch(() => null);
+        const ext = data && imageType(data);
+        if (data && ext) return { image: { data, ext }, reason: answer.reason };
+      }
+      if (answer.made) return { image: null, reason: `${this.name} said it made the picture, but saved no image file (${answer.reason})` };
+      return { image: null, reason: answer.reason.trim() || `${this.name} made no picture` };
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   private run(args: string[], stdin: string, cwd: string): Promise<string> {
     // Resolved on every call, so installing or moving the CLI doesn't need a bot restart.
     const resolved = this.launch ? { launch: this.launch } : resolveCli(this.name, this.command);
@@ -318,6 +352,40 @@ export class CliAgentProvider implements LLMProvider {
       child.stdin.end(stdin, "utf8");
     });
   }
+}
+
+const IMAGE_FILE = "banner.png";
+const ImageAnswer = z.object({
+  made: z.boolean().describe("true only if the picture is saved as the file asked for"),
+  file: z.string().describe("the file name saved, or an empty string"),
+  reason: z.string().describe("one sentence: what was made, or why no picture could be made"),
+});
+
+function imageRequestText(prompt: string, file: string): string {
+  return [
+    "Make one picture with your image generation tool from the image prompt below, and save it as this PNG file:",
+    file,
+    "",
+    "Rules:",
+    "- Use a real image generation tool. If you have none, or it fails, make nothing instead: no drawing with code, " +
+      "no placeholder, no picture downloaded or copied from anywhere. Answer made=false and say in reason that you " +
+      "can't generate images, or what failed.",
+    "- Don't read, change or create any other file, and run nothing except what saving the picture needs.",
+    '- Answer with the JSON object only: made (true only if the picture is saved there), file ("banner.png", or "" ' +
+      "if none), reason (one sentence).",
+    "",
+    "Image prompt:",
+    prompt.trim(),
+  ].join("\n");
+}
+
+/** The image format from a file's first bytes, or null when it isn't a PNG, JPEG, WebP or GIF. */
+export function imageType(buf: Buffer): ImageExt | null {
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpg";
+  if (buf.length >= 6 && /^GIF8[79]a$/.test(buf.subarray(0, 6).toString("latin1"))) return "gif";
+  if (buf.length >= 12 && buf.subarray(0, 4).toString("latin1") === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "webp";
+  return null;
 }
 
 function parseJson<S extends z.ZodType>(raw: string, schema: S, what: string): z.infer<S> {

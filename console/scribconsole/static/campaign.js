@@ -1,5 +1,6 @@
 // Campaign: which campaign is being played, and what each campaign is: its name, Foundry world and
-// Foundry server, who plays which character, the world description and the glossary.
+// Foundry server, who plays which character, the world description and the glossary, and how its
+// summaries are written (the summary prompt, template and image generation prompt).
 // Campaign changes go through the bot's /admin API (the same code as the /scrib commands); the
 // notes are files the Console writes itself (CAMPAIGN_DIR/<campaign folder>/). Foundry passwords
 // never come to the page: only whether one is set.
@@ -14,8 +15,20 @@ let notes = {}; // name -> GET /api/campaign/<name>?campaign=<folder>
 let loading = false;
 
 const NOTES = {
-  context: { file: "context.md", label: "World description", help: "The setting, the party and the story so far. The summarizer reads it with every session of this campaign." },
-  glossary: { file: "glossary.md", label: "Glossary", help: "Names of people, places and things, one per line with an optional “: note”. Speech-to-text is steered towards them, and the summarizer spells them this way." },
+  context: { card: "notes", file: "context.md", label: "World description", help: "The setting, the party and the story so far. The summarizer reads it with every session of this campaign." },
+  glossary: { card: "notes", file: "glossary.md", label: "Glossary", help: "Names of people, places and things, one per line with an optional “: note”. Speech-to-text is steered towards them, and the summarizer spells them this way." },
+  // How the summary is written (the summarize-session skill reads them; see its layout.py).
+  "summary-prompt": { card: "writing", file: "summary-prompt.md", label: "Summary prompt", spell: true,
+    help: "The instructions the writing model gets with each session's evidence pack: voice, what to leave out, how to tell battles and magic. It starts as ScribBot's own prompt." },
+  "summary-template": { card: "writing", file: "summary-template.md", label: "Summary template",
+    help: "The summary's skeleton. Each “## ” heading is a section, kept in this order, and each <note> tells the writer what goes there. A “---” line separates the story from the table notes. Placeholders: {{BYLINE}}, {{CHARACTER_TABLE}} (the roster from Foundry, needed under “## Characters in Session”), {{DEEDS}} and {{SUMMARY_MAX_CHARS}}. ScribBot checks the sections it knows (High level summary, Characters and NPCs in Session, Objectives Completed) only when the template has them. <!-- comments --> are notes to yourself and are left out." },
+  "image-prompt": { card: "writing", file: "image-prompt.md", label: "Image generation prompt", spell: true,
+    help: "The prompt for a banner picture for each summary. Once a summary passes its check, ScribBot fills in {{TITLE}}, {{SUMMARY}} and {{CHARACTERS}} and saves it next to the summary as story/image-prompt.md, ready for an image generator. Save the picture as banner.png beside it to show it in Foundry." },
+};
+const CARDS = {
+  notes: { id: "cp-notes", title: "World description and glossary", when: "used from the next recording or summary on" },
+  writing: { id: "cp-writing", title: "Summary writing", when: "used from the next summary on; a summary already started keeps its sections",
+    intro: "How this campaign's summaries are written. Until you change one, each uses the shared file in the campaign folder, else ScribBot's default." },
 };
 
 export function show(el, s) {
@@ -26,7 +39,8 @@ export function show(el, s) {
       <section class="card" id="cp-list"><div class="card-head"><h2>Campaigns</h2></div><p class="muted">Loading…</p></section>
       <section class="card" id="cp-detail" hidden></section>
       <section class="card" id="cp-mappings" hidden></section>
-      <section class="card" id="cp-notes" hidden></section>`;
+      <section class="card" id="cp-notes" hidden></section>
+      <section class="card" id="cp-writing" hidden></section>`;
     root.dataset.ready = "1";
     root.addEventListener("click", onClick);
     root.addEventListener("submit", (e) => { e.preventDefault(); save(); });
@@ -282,12 +296,12 @@ async function setGm(guildId, discordId, isGm) {
   loadMappings();
 }
 
-// ---------- the world description and glossary, as files in CAMPAIGN_DIR/<folder>/
+// ---------- campaign files in CAMPAIGN_DIR/<folder>/: the world description and glossary, and
+// how the summary is written (prompt, template, image prompt)
 
 async function loadNotes() {
-  const el = $("cp-notes");
   const c = current();
-  el.hidden = !c;
+  for (const card of Object.values(CARDS)) $(card.id).hidden = !c;
   if (!c) return;
   const folder = c.folder;
   const parts = await Promise.all(Object.keys(NOTES).map(async (name) => {
@@ -299,15 +313,30 @@ async function loadNotes() {
   }));
   if (current()?.folder !== folder) return; // another campaign was picked meanwhile
   notes = Object.fromEntries(parts);
-  el.innerHTML = `<div class="card-head"><h2>World description and glossary</h2><span class="muted small">for ${esc(c.name)}</span></div>
-    ${parts.map(([name, f]) => `<div class="field" style="margin-top:8px"><span>${esc(NOTES[name].label)} <span class="muted small">${NOTES[name].file}</span></span>
-      <small>${esc(NOTES[name].help)}</small>
-      ${f.error ? `<p class="error-text">${esc(f.error)}</p>` : `
-      ${f.inherited ? `<div class="notice info small">This campaign has no ${NOTES[name].file} of its own yet, so it uses the shared one (<code>${esc(f.sharedPath)}</code>), shown below.
-        Saving makes a copy for this campaign only.</div>` : ""}
-      <textarea id="cp-note-${name}" spellcheck="${name === "context"}">${esc(f.text ?? "")}</textarea>
-      <div class="row"><button data-act="save-note" data-name="${name}">Save ${esc(NOTES[name].label.toLowerCase())}</button>
-        <span class="muted small"><code>${esc(f.path)}</code> · used from the next recording or summary on.</span></div>`}</div>`).join("")}`;
+  for (const [key, card] of Object.entries(CARDS)) {
+    $(card.id).innerHTML = `<div class="card-head"><h2>${esc(card.title)}</h2><span class="muted small">for ${esc(c.name)}</span></div>
+      ${card.intro ? `<p class="muted small" style="margin-top:0">${esc(card.intro)}</p>` : ""}
+      ${parts.filter(([name]) => NOTES[name].card === key).map(([name, f]) => noteField(name, f, card)).join("")}`;
+  }
+}
+
+function noteField(name, f, card) {
+  const n = NOTES[name];
+  const source = f.inherited
+    ? `<div class="notice info small">This campaign has no ${n.file} of its own yet, so it uses the shared one (<code>${esc(f.sharedPath)}</code>), shown below.
+        Saving makes a copy for this campaign only.</div>`
+    : f.default
+      ? `<div class="notice info small">This campaign uses ScribBot's default ${esc(n.label.toLowerCase())} (<code>${esc(f.defaultPath)}</code>), shown below.
+        Saving makes a copy for this campaign only; the default is never changed.</div>`
+      : "";
+  const reset = card === CARDS.writing && f.exists
+    ? `<button class="danger" data-act="reset-note" data-name="${name}">Reset to default</button>` : "";
+  return `<div class="field" style="margin-top:8px"><span>${esc(n.label)} <span class="muted small">${n.file}</span></span>
+    <small>${esc(n.help)}</small>
+    ${f.error ? `<p class="error-text">${esc(f.error)}</p>` : `${source}
+    <textarea id="cp-note-${name}" spellcheck="${Boolean(n.spell || name === "context")}">${esc(f.text ?? "")}</textarea>
+    <div class="row"><button data-act="save-note" data-name="${name}">Save ${esc(n.label.toLowerCase())}</button>${reset}
+      <span class="muted small"><code>${esc(f.path)}</code> · ${esc(card.when)}.</span></div>`}</div>`;
 }
 
 async function saveNote(name) {
@@ -316,6 +345,17 @@ async function saveNote(name) {
   const ok = await attempt(() => api("PUT", `/api/campaign/${name}?campaign=${encodeURIComponent(c.folder)}`, { text: $(`cp-note-${name}`).value }),
     `${NOTES[name].label} saved for ${c.name}.`);
   if (ok) loadNotes();
+}
+
+async function resetNote(name) {
+  const c = current();
+  if (!c) return;
+  const n = NOTES[name];
+  const ok = await confirmDialog(`Reset the ${n.label.toLowerCase()} for “${c.name}”?`,
+    `<p>This deletes <code>campaign\\${esc(c.folder)}\\${n.file}</code>, so the campaign goes back to the shared ${n.file}, or else ScribBot's default.
+      Summaries already started keep their sections.</p>`, { ok: "Reset", danger: true });
+  if (!ok) return;
+  if (await attempt(() => api("DELETE", `/api/campaign/${name}?campaign=${encodeURIComponent(c.folder)}`), `${n.label} reset for ${c.name}.`)) loadNotes();
 }
 
 // ---------- events
@@ -351,5 +391,6 @@ async function onClick(e) {
     case "map-gm": return setGm(btn.dataset.guild, btn.dataset.discord, btn.dataset.value === "true");
     case "map-refresh": return loadMappings();
     case "save-note": return saveNote(btn.dataset.name);
+    case "reset-note": return resetNote(btn.dataset.name);
   }
 }

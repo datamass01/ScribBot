@@ -193,3 +193,39 @@ def test_daily_log_handler_writes_per_day_and_prunes(tmp_path: Path):
     assert (tmp_path / "worker-2026-11-01.log").read_text() == "first\n"
     assert (tmp_path / "worker-2026-11-02.log").read_text() == "second\n"
     assert not old.exists() and keep.exists()
+
+
+# ---------------------------------------------------------------- idle exit (WORKER_IDLE_EXIT_MINUTES)
+
+
+def test_idle_worker_exits_cleanly_only_while_the_bot_is_down(tmp_path: Path):
+    exits: list[int] = []
+    bot = {"up": True}
+    create_app(transcriber_factory=lambda: FakeTranscriber(CANNED), data_dir=tmp_path, default_language="en", recover=False,
+               exit_process=exits.append, idle_exit_s=0.3, idle_check_s=0.02, bot_alive=lambda: bot["up"])
+    time.sleep(0.6)
+    assert exits == []  # idle, but the bot is up
+    bot["up"] = False
+    assert wait_for(lambda: exits == [0], timeout=3)  # code 0: the supervisor doesn't restart it
+
+
+def test_busy_worker_does_not_exit_while_the_bot_is_down(tmp_path: Path):
+    exits: list[int] = []
+    fake = BlockingTranscriber()
+    client = TestClient(create_app(transcriber_factory=lambda: fake, data_dir=tmp_path, default_language="en", recover=False,
+                                   exit_process=exits.append, idle_exit_s=0.3, idle_check_s=0.02, bot_alive=lambda: False))
+    clip = tmp_path / "sessions" / "s" / "audio/1/000000001.wav"
+    write_wav(clip)
+    assert client.post("/clips/transcribe", json={"sessionDir": str(clip.parents[2]), "file": "audio/1/000000001.wav"}).status_code == 202
+    time.sleep(0.8)
+    assert exits == []  # a clip is running
+    fake.gate.set()
+    assert wait_for(lambda: exits == [0], timeout=3)  # idle again: the clock starts over, then it leaves
+
+
+def test_idle_exit_is_off_in_tests_unless_asked(tmp_path: Path):
+    exits: list[int] = []
+    create_app(transcriber_factory=lambda: FakeTranscriber(CANNED), data_dir=tmp_path, recover=False, exit_process=exits.append,
+               idle_check_s=0.01, bot_alive=lambda: False)
+    time.sleep(0.2)
+    assert exits == []
