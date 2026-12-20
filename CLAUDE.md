@@ -16,7 +16,7 @@ ScribBot records tabletop RPG sessions on Discord, transcribes them locally with
 |---|---|
 | `bot/` | Node.js 22 + TypeScript (ESM, run with `tsx`): Discord client, recorder, pipeline, summarizer, Fastify API on :7420, dashboard |
 | `worker/` | Python 3.10+ FastAPI service on :7421 wrapping Cactus Whistle (CPU speech-to-text) |
-| `console/` | The Console on :7422 (`scribconsole`, Python stdlib only): Sessions, Monitoring and Configuration tabs. Drives the bot through its `/admin/*` API and edits `.env`. Optional: nothing may depend on it. `monitor/` and `start-monitor.ps1` are shims that start it |
+| `console/` | The Console on :7422 (`scribconsole`, Python stdlib only): Sessions, Campaigns, System and Settings tabs (`#sessions`, `#campaigns`, `#system`, `#settings`; the old `#monitoring`, `#configuration` and `#campaign` links still work). Session labels and next actions come from `static/state.js`. Drives the bot through its `/admin/*` API and edits `.env`. Optional: nothing may depend on it. `monitor/` and `start-monitor.ps1` are shims that start it |
 | `foundry-module/` | FoundryVTT v12/v13 module (plain browser ES modules, no build step) |
 | `shared/schemas/` | JSON Schemas **generated** from the Zod types, and `settings.json` from `bot/src/settings-catalog.ts`; don't hand-edit |
 | `campaign/` | `glossary.md` (names fed to STT and the LLM) and `context.md` (story so far), shared or per campaign in `campaign/<folder>/`, which can also hold the campaign's `summary-prompt.md`, `summary-template.md` and `image-prompt.md`. All git-ignored and local only; change the committed `*.example.md` templates instead |

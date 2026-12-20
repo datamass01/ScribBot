@@ -43,7 +43,7 @@ export interface FoundryPage {
 }
 
 /** Joins the world (throws `JoinError`) and returns once the module is connected to the bot. */
-/** Where to join: the campaign being played's Foundry server (the Campaign tab), else .env. */
+/** Where to join: the campaign being played's Foundry server (the Campaigns tab), else .env. */
 export interface FoundryTarget {
   /** null: the campaign has no Foundry address, so nothing is joined. */
   url: string | null;
@@ -190,7 +190,7 @@ export class HeadlessFoundry {
   }
 
   /**
-   * The campaign being played, or its Foundry server, changed (the Campaign tab). A page on the old
+   * The campaign being played, or its Foundry server, changed (the Campaigns tab). A page on the old
    * server is closed and the new one joined, except while a recording still needs its chat log; a
    * pending retry is tried again at once with the new settings.
    */
@@ -364,7 +364,7 @@ export class HeadlessFoundry {
     const forCampaign = target.campaign ? ` for ${target.campaign}` : "";
     if (!target.url) {
       // Nothing to join until the campaign gets an address (retarget() tries again).
-      const why = `${target.campaign ?? "The campaign being played"} has no Foundry address (Console: Campaign tab), so ScribBot doesn't join Foundry`;
+      const why = `${target.campaign ?? "The campaign being played"} has no Foundry address (Console: Campaigns tab), so ScribBot doesn't join Foundry`;
       if (this.error !== why) this.log(why);
       this.error = why;
       this.state = "idle";

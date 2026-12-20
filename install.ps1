@@ -457,9 +457,9 @@ Write-Host ""
 Write-Host "Next:"
 if ($script:needEnv) {
     Write-Host "  1. Fill in .env (DISCORD_TOKEN, DISCORD_CLIENT_ID, API_TOKEN, an LLM key),"
-    Write-Host "     or run .\start-console.ps1 and use its Configuration tab."
+    Write-Host "     or run .\start-console.ps1 and use its Settings tab."
 } else {
-    Write-Host "  1. Check .env, or run .\start-console.ps1 and use its Configuration tab."
+    Write-Host "  1. Check .env, or run .\start-console.ps1 and use its Settings tab."
 }
 Write-Host "  2. .\start.ps1 -Register    # first run: registers /scrib with Discord, then starts worker + bot"
 Write-Host "  3. Install the ScribBot Bridge module in Foundry (see README, section 5)."

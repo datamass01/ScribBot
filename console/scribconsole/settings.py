@@ -1,4 +1,4 @@
-"""The Configuration tab: shared/schemas/settings.json (generated from the bot's settings catalog)
+"""The Settings tab: shared/schemas/settings.json (generated from the bot's settings catalog)
 applied to .env. Secrets are write-only: the page learns whether one is set, never its value."""
 
 from __future__ import annotations

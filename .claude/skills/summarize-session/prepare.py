@@ -623,7 +623,7 @@ campaign_folder_of = layout.campaign_folder_of
 
 
 def read_campaign(folder: str | None = None):
-    """context.md and glossary.md of a campaign (campaign/<folder>/, written by the Console's Campaign tab), else the shared ones."""
+    """context.md and glossary.md of a campaign (campaign/<folder>/, written by the Console's Campaigns tab), else the shared ones."""
     base = (REPO / os.environ["CAMPAIGN_DIR"]).resolve() if os.environ.get("CAMPAIGN_DIR") else REPO / "campaign"
     out = {}
     for name in ("context.md", "glossary.md"):
@@ -631,9 +631,18 @@ def read_campaign(folder: str | None = None):
         p = own if own and own.exists() else base / name
         txt = p.read_text(encoding="utf-8") if p.exists() else ""
         out[name] = re.sub(r"<!--.*?-->", "", txt, flags=re.S).strip()
-    names = set()
-    for m in re.finditer(r"^\s*-\s*([^:\n]+)", out["glossary.md"], re.M):
-        names.add(m.group(1).strip().lower())
+    names = {re.sub(r"^[-*]\s*", "", line.strip()).split(":", 1)[0].strip().lower()
+             for line in out["glossary.md"].splitlines() if line.strip() and not line.strip().startswith("#")}
+    if folder and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", folder):
+        try:
+            cache = DATA / "campaigns" / folder / "foundry-vocabulary.json"
+            terms = json.loads(cache.read_text(encoding="utf-8"))["names"]
+            extra = [t for t in terms if isinstance(t, str) and t.lower() not in names]
+            if extra:
+                names.update(t.lower() for t in extra)
+                out["glossary.md"] += "\n\nFoundry spelling reference only (not evidence of events): " + json.dumps(extra, ensure_ascii=False)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     return out, names
 
 

@@ -27,6 +27,7 @@ or running while the bot's API doesn't answer.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import os
 import queue
@@ -364,6 +365,17 @@ def create_app(
                     glossaries[folder] = glossary_names(notes_file(settings.campaign_dir, "glossary.md", folder).read_text("utf-8"))
                 except OSError:
                     glossaries[folder] = []
+                if folder:
+                    try:
+                        cache = data_root / "campaigns" / folder / "foundry-vocabulary.json"
+                        names = json.loads(cache.read_text("utf-8"))["names"]
+                        unique = {}
+                        for name in glossaries[folder] + names:
+                            if isinstance(name, str) and 0 < len(name) <= 40:
+                                unique.setdefault(name.casefold(), name)
+                        glossaries[folder] = list(unique.values())[:150]
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass  # Older campaigns can still recover using the manual glossary.
             return glossaries[folder]
 
         for session_dir, file in found:

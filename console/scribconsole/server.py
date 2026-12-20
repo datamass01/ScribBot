@@ -1,4 +1,4 @@
-"""The ScribBot Console: one local page with Sessions, Campaign, Monitoring and Configuration tabs.
+"""The ScribBot Console: one local page with Sessions, Campaigns, System and Settings tabs.
 
     python -m scribconsole            # serves http://127.0.0.1:7422/ and opens your browser
     python -m scribconsole --no-browser --port 7500 --no-log-file
@@ -269,7 +269,7 @@ class Console:
             self.audit.event(f"worker {action} ({reason})")
         return reply.status, reply.body if isinstance(reply.body, dict) else {"ok": reply.status < 400}
 
-    # ---- campaign notes: CAMPAIGN_DIR/<campaign folder>/<file> (the Campaign tab), or the shared CAMPAIGN_DIR/<file>
+    # ---- campaign notes: CAMPAIGN_DIR/<campaign folder>/<file> (the Campaigns tab), or the shared CAMPAIGN_DIR/<file>
 
     def campaign_file(self, name: str, folder: str | None = None) -> Path | None:
         file = CAMPAIGN_FILES.get(name)
@@ -341,6 +341,12 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     return self._json(200, console.setup())
                 if path.startswith("/api/campaign/"):
                     folder = parse_qs(url.query).get("campaign", [None])[0]
+                    if path == "/api/campaign/vocabulary" and folder and SAFE_FOLDER.fullmatch(folder):
+                        cache = console.cfg.data_dir / "campaigns" / folder / "foundry-vocabulary.json"
+                        try:
+                            return self._json(200, json.loads(cache.read_text("utf-8")))
+                        except FileNotFoundError:
+                            return self._json(200, {"groups": {}, "syncedAt": None})
                     note = console.read_campaign_file(path.rsplit("/", 1)[1], folder)
                     if not note:
                         return self._json(404, {"ok": False, "error": "no such file"})

@@ -22,7 +22,7 @@ const f = config.foundry;
 const log = (m: string) => console.log(`[foundry] ${m}`);
 const target = foundryTarget(new Store());
 if (!target.url) {
-  console.error(`[foundry] ${target.campaign ?? "The campaign being played"} has no Foundry address. Set it in the Console's Campaign tab.`);
+  console.error(`[foundry] ${target.campaign ?? "The campaign being played"} has no Foundry address. Set it in the Console's Campaigns tab.`);
   process.exit(1);
 }
 

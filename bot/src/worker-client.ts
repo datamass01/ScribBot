@@ -72,7 +72,7 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 /**
  * Starts start-worker.ps1 -Headless (Windows) or start-worker.sh --headless with no window, outliving the
- * bot: the Console's Monitoring tab shows whether it's up, and its log is data/logs/worker-*.log.
+ * bot: the Console's System tab shows whether it's up, and its log is data/logs/worker-*.log.
  *
  * Windows: a short-lived PowerShell with a hidden console runs Start-Process -WindowStyle Hidden, which
  * gives the supervisor a hidden console of its own that python.exe inherits. That PowerShell isn't
@@ -112,6 +112,14 @@ let starting: Promise<boolean> | null = null;
 let lastFailedStart = 0;
 let startWaitMs = START_WAIT_MS;
 
+/**
+ * When the last on-demand start gave up (ISO), or null: it never failed, or the worker has answered
+ * since. /status shows it, so an idle worker isn't mistaken for one that can't start.
+ */
+export function workerStartFailedAt(): string | null {
+  return lastFailedStart ? new Date(lastFailedStart).toISOString() : null;
+}
+
 /** Tests: replace the process launch (null restores it) and reset the retry pause. */
 export function setWorkerLauncher(fn: (() => void) | null, opts: { waitMs?: number } = {}) {
   launcher = fn ?? launchWorker;
@@ -129,6 +137,7 @@ export function ensureWorker(): Promise<boolean> {
   starting ??= (async () => {
     try {
       await workerHealth(2000);
+      lastFailedStart = 0;
       return true;
     } catch {
       // not running: start it below
@@ -147,6 +156,7 @@ export function ensureWorker(): Promise<boolean> {
       try {
         await workerHealth(2000);
         console.log("[autostart] the worker is up");
+        lastFailedStart = 0;
         return true;
       } catch {
         await sleep(Math.min(1000, startWaitMs / 10));

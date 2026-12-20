@@ -119,6 +119,9 @@ def test_serves_the_page_and_only_its_own_files(setup):
     status, body = request(port, "GET", "/")
     assert status == 200 and b"ScribBot Console" in body
     assert request(port, "GET", "/static/app.js")[0] == 200
+    # The page's shared session rules and the System tab's maintenance jobs.
+    assert request(port, "GET", "/static/state.js")[0] == 200
+    assert request(port, "GET", "/static/maintenance.js")[0] == 200
     assert request(port, "GET", "/static/../server.py")[0] == 404
     assert request(port, "GET", "/static/%2e%2e%2fserver.py")[0] == 404
     # The review preview loads the Foundry module's page builder, and nothing else from outside static/.
@@ -257,6 +260,20 @@ def test_each_campaign_has_its_own_notes_starting_from_the_shared_ones(setup):
     for bad in ("..", "a/b", ".hidden", "x%5Cy"):
         assert request(port, "GET", f"/api/campaign/context?campaign={bad}")[0] == 404
         assert request(port, "PUT", f"/api/campaign/context?campaign={bad}", {"text": "x"})[0] == 400
+
+
+def test_vocabulary_is_read_only_and_scoped_to_one_campaign(setup):
+    port = setup["port"]
+    cache = setup["tmp"] / "data" / "campaigns" / "keep" / "foundry-vocabulary.json"
+    cache.parent.mkdir(parents=True)
+    payload = {"world": "keep", "groups": {"scenes": ["The Gate"]}, "syncedAt": "2026-12-20"}
+    cache.write_text(json.dumps(payload), encoding="utf-8")
+    url = "/api/campaign/vocabulary?campaign="
+    assert request(port, "GET", url + "keep") == (200, payload)
+    assert request(port, "GET", url + "winter")[1]["syncedAt"] is None
+    assert request(port, "GET", url + "..")[0] == 404
+    assert request(port, "PUT", url + "keep", {"text": "x"})[0] == 400
+    assert json.loads(cache.read_text()) == payload
 
 
 def test_summary_prompt_template_and_image_prompt_start_from_the_skill_defaults(setup):

@@ -120,7 +120,7 @@
           "always"
         ]
       },
-      "help": "Foundry's base URL for the headless client while no campaign is being played. A campaign's address is set in the Console's Campaign tab, and a campaign without one joins nothing. It must also be in the Foundry addresses above."
+      "help": "Foundry's base URL for the headless client while no campaign is being played. A campaign's address is set in the Console's Campaigns tab, and a campaign without one joins nothing. It must also be in the Foundry addresses above."
     },
     {
       "key": "FOUNDRY_USER",
@@ -138,7 +138,7 @@
           "always"
         ]
       },
-      "help": "The Foundry player the headless client logs in as, unless the campaign being played sets its own (Campaign tab). Set it as the module's Bridge user."
+      "help": "The Foundry player the headless client logs in as, unless the campaign being played sets its own (Campaigns tab). Set it as the module's Bridge user."
     },
     {
       "key": "FOUNDRY_PASSWORD",
@@ -156,7 +156,7 @@
           "always"
         ]
       },
-      "help": "That user's password, unless the campaign being played sets its own (Campaign tab)."
+      "help": "That user's password, unless the campaign being played sets its own (Campaigns tab)."
     },
     {
       "key": "FOUNDRY_BROWSER",
@@ -655,7 +655,7 @@
         "bot",
         "console"
       ],
-      "help": "The bot starts the worker (start-worker.ps1, with no window; the Console's Monitoring tab shows whether it's running) when a recording starts or a session needs transcribing, instead of start.ps1 starting it up front. Only for a worker on this machine (WORKER_URL on 127.0.0.1 or localhost)."
+      "help": "The bot starts the worker (start-worker.ps1, with no window; the Console's System tab shows whether it's running) when a recording starts or a session needs transcribing, instead of start.ps1 starting it up front. Only for a worker on this machine (WORKER_URL on 127.0.0.1 or localhost)."
     },
     {
       "key": "WORKER_IDLE_EXIT_MINUTES",
@@ -1311,7 +1311,7 @@
         "console"
       ],
       "advanced": true,
-      "help": "glossary.md and context.md: names and lore for speech-to-text and the summarizer. Each campaign's own are in <campaign folder>/ inside it (the Console's Campaign tab); the ones at the top are shared."
+      "help": "glossary.md and context.md: names and lore for speech-to-text and the summarizer. Each campaign's own are in <campaign folder>/ inside it (the Console's Campaigns tab); the ones at the top are shared."
     },
     {
       "key": "DELETE_AUDIO_AFTER_TRANSCRIBE",

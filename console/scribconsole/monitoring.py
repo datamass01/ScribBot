@@ -1,4 +1,4 @@
-"""Monitoring: what the old watchdog (monitor/scribmonitor.py) did, now the Console's Monitoring tab.
+"""Monitoring: what the old watchdog (monitor/scribmonitor.py) did, now the Console's System tab.
 
   - status(): the bot's /status when it answers (fetched with API_TOKEN, which never reaches the
     browser), or a stand-in with the same shape built from the worker's /health, the database
@@ -238,7 +238,7 @@ def campaign_folder_of(folder: Path | str) -> str | None:
 
 
 def notes_file(campaign_dir: Path, name: str, folder: str | None) -> Path:
-    """A campaign's own note (CAMPAIGN_DIR/<folder>/<name>, the Campaign tab), else the shared one; the bot's campaignNoteFile()."""
+    """A campaign's own note (CAMPAIGN_DIR/<folder>/<name>, the Campaigns tab), else the shared one; the bot's campaignNoteFile()."""
     if folder and SAFE_FOLDER.fullmatch(folder):
         own = campaign_dir / folder / name
         if own.exists():

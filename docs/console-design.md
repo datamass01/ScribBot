@@ -59,7 +59,7 @@ The rule: **every file has one writer.** It's what keeps the current design safe
 | Worker queue | Worker | `POST /pause`, `/resume` |
 | `data/logs/console-*.log` | Console | Its own audit log of every action taken |
 
-So the Console never opens the SQLite database for writing, and never moves or deletes files under `data/sessions/`. When the bot is down, the Sessions tab is read-only and says why. Only the Configuration tab and Monitoring keep working fully.
+So the Console never opens the SQLite database for writing, and never moves or deletes files under `data/sessions/`. When the bot is down, the Sessions tab is read-only and says why. Only the Settings tab and Monitoring keep working fully.
 
 ### 3.2 New bot admin API (`/admin/*` on :7420)
 
@@ -134,9 +134,9 @@ The bot's own `dashboard.html` stays as it is. It needs no Console, which is use
 
 **Trash** replaces deleting, so nothing is lost in one step:
 
-1. The dialog says how long the session will be kept in the trash (`TRASH_RETENTION_DAYS`, read from `.env`). It also warns if a summary or story was posted to Foundry, since Foundry journals aren't touched. Its **Don't show this again** box saves `TRASH_CONFIRM=false`, and later trashes go ahead without the dialog; turn it back on under Configuration → Storage and retention, next to the days.
+1. The dialog says how long the session will be kept in the trash (`TRASH_RETENTION_DAYS`, read from `.env`). It also warns if a summary or story was posted to Foundry, since Foundry journals aren't touched. Its **Don't show this again** box saves `TRASH_CONFIRM=false`, and later trashes go ahead without the dialog; turn it back on under Settings → Storage and retention, next to the days.
 2. The bot refuses while the session is recording or processing. Otherwise it moves `data/sessions/<id>/` to `data/trash/<id>/` and sets `deleted_at`. The row stays, so merges still resolve. Its number is free again: the next session is numbered after the highest one not in the trash.
-3. The Trash filter lists trashed sessions with **Restore** and **Delete permanently**. If a restored session's number was taken meanwhile, the later of the two by start time moves up one, and the sessions straight after it shift up too (two 16s: the newer becomes 17, an existing 17 becomes 18). Restoring is refused while any session it would renumber is recording or processing. Trash is emptied automatically after `TRASH_RETENTION_DAYS` (default 14, 0 = never; Configuration → Storage and retention).
+3. The Trash filter lists trashed sessions with **Restore** and **Delete permanently**. If a restored session's number was taken meanwhile, the later of the two by start time moves up one, and the sessions straight after it shift up too (two 16s: the newer becomes 17, an existing 17 becomes 18). Restoring is refused while any session it would renumber is recording or processing. Trash is emptied automatically after `TRASH_RETENTION_DAYS` (default 14, 0 = never; Settings → Storage and retention).
 
 ### 4.4 Configuration
 
@@ -209,8 +209,8 @@ Each phase ships on its own and keeps all test suites green.
 
 The order puts the parts that need no bot changes first. They are the easiest to set up and the least risky.
 
-1. **Console skeleton and Monitoring tab.** Create `console/`, move the monitor code and its tests unchanged, serve the tabbed page, and port `offline.html` plus the useful panels of `dashboard.html` into the Monitoring tab. Add `start-console.ps1`. No bot change.
-2. **Configuration tab and setup checklist.** Config schema export, `.env` round-trip editor (with tests on real `.env.example` round-trips), secrets handling, the checklist. The only bot change is the schema export.
+1. **Console skeleton and System tab.** Create `console/`, move the monitor code and its tests unchanged, serve the tabbed page, and port `offline.html` plus the useful panels of `dashboard.html` into the System tab. Add `start-console.ps1`. No bot change.
+2. **Settings tab and setup checklist.** Config schema export, `.env` round-trip editor (with tests on real `.env.example` round-trips), secrets handling, the checklist. The only bot change is the schema export.
 3. **Bot admin API.** Extract the start, stop, process, summarize and merge bodies from `commands.ts` into a `SessionService` with **no change in behavior**. The slash command tests must pass untouched before any `/admin` route is added. Then add the routes, delete/trash, the migration, and restart with exit code 75 (`start.ps1` and `start-worker.ps1` treat 75 as "restart now"). Add vitest coverage for each route, including the loopback/Origin lock-down, and a test that a route failing during a recording leaves the recorder untouched.
 4. **Sessions tab.** List, detail, actions, new-recording dialog, mappings, trash.
 5. **Clean-up.** README and `design.md` (new §9.2a, §12 variables `CONSOLE_PORT`, `CONSOLE_PASSWORD`, `TRASH_RETENTION_DAYS`), architecture diagram, `start-monitor.ps1` shim, and a Console link on the bot dashboard.

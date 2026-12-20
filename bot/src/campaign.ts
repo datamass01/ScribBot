@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
+import { writeFileAtomic } from "./fsutil.js";
+import type { RosterPayload } from "./types.js";
 import { foundryActorsFile } from "./paths.js";
 
 /** Committed templates; the real files are git-ignored so a campaign is never pushed by accident. */
@@ -33,7 +35,7 @@ const readIfExists = (file: string) =>
 export type CampaignNote = "context.md" | "glossary.md";
 
 /**
- * Where a campaign's note lives: CAMPAIGN_DIR/<campaign folder>/<name> (the Campaign tab writes
+ * Where a campaign's note lives: CAMPAIGN_DIR/<campaign folder>/<name> (the Campaigns tab writes
  * it), falling back to the shared CAMPAIGN_DIR/<name> when the campaign has none of its own.
  * The same rule is in the worker (notes_file), the Console and the story skill's prepare.py.
  */
@@ -52,19 +54,82 @@ export function campaignFolderOfPath(dir: string) {
   return /(?:^|[\\/])campaigns[\\/]([^\\/]+)[\\/]sessions(?:[\\/]|$)/.exec(dir)?.[1] ?? null;
 }
 
+const termKey = (name: string) => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+
+function uniqueNames(names: string[]) {
+  const seen = new Set<string>();
+  return names.filter(name => {
+    const key = termKey(name);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function vocabularyFile(folder: string) {
+  if (!isSafeFolder(folder)) throw new Error("Invalid campaign folder");
+  return path.join(config.dataDir, "campaigns", folder, "foundry-vocabulary.json");
+}
+
+// Live transcription requests keywords for each speech clip. Keep only the short list in memory.
+const keywordCache = new Map<string, string[]>();
+
+export function clearVocabulary(folder: string) {
+  keywordCache.delete(folder);
+  fs.rmSync(vocabularyFile(folder), { force: true });
+}
+
+/** Keep the full categorized list for browsing. Mix categories so a large bestiary
+ * doesn't crowd every place, spell and item out of the shorter speech prompt. */
+export function saveVocabulary(folder: string, roster: RosterPayload) {
+  const extra = roster.vocabulary;
+  const groups = {
+    actors: uniqueNames(roster.actors.map(a => a.name.replace(/\s+/g, " ").trim())),
+    scenes: uniqueNames(extra?.scenes ?? []), spells: uniqueNames(extra?.spells ?? []),
+    items: uniqueNames(extra?.items ?? []), journals: uniqueNames(extra?.journals ?? []),
+  };
+  const lists = Object.values(groups);
+  const mixed: string[] = [];
+  for (let i = 0; i < 300; i++) {
+    for (const list of lists) {
+      const name = list[i];
+      if (name && name.length <= 100) mixed.push(name);
+    }
+  }
+  const names = uniqueNames(mixed).slice(0, 300);
+  const file = vocabularyFile(folder);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, JSON.stringify({ world: roster.world, syncedAt: new Date().toISOString(), extended: !!extra, groups, names }));
+  keywordCache.set(folder, names);
+}
+
+function syncedNames(folder: string): string[] {
+  const cached = keywordCache.get(folder);
+  if (cached) return cached;
+  try {
+    const { names } = JSON.parse(fs.readFileSync(vocabularyFile(folder), "utf8"));
+    const terms = Array.isArray(names) ? names.filter(n => typeof n === "string") : [];
+    keywordCache.set(folder, terms);
+    return terms;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Campaign knowledge from context.md (world description, lore, the story so far) and glossary.md
  * (names, one per line or "- Name: note") for a campaign (its folder; none: the shared notes),
- * plus actor names synced from Foundry.
+ * plus the campaign’s synced vocabulary. Only legacy flat sessions use the global actor list.
  */
 export function loadCampaign(folder?: string | null) {
   const context = readIfExists(campaignNoteFile("context.md", folder));
   const glossaryFile = readIfExists(campaignNoteFile("glossary.md", folder));
-  const actorNames = loadActorNames();
-  const glossary = actorNames.length
-    ? `${glossaryFile}\n\nActors in the Foundry world: ${actorNames.join(", ")}`
+  const manual = new Set(glossaryNames(glossaryFile).map(termKey));
+  const names = (folder ? syncedNames(folder) : loadActorNames()).filter(n => !manual.has(termKey(n)));
+  const glossary = names.length
+    ? `${glossaryFile}\n\nFoundry spelling reference only (not evidence of events): ${JSON.stringify(names)}`
     : glossaryFile;
-  return { context, glossary, glossaryFile, actorNames };
+  return { context, glossary, glossaryFile, names };
 }
 
 function loadActorNames(): string[] {
@@ -80,7 +145,7 @@ function loadActorNames(): string[] {
 
 /** The names in a glossary: each list item or line, up to any ":" note. */
 export function glossaryNames(glossary: string) {
-  return glossary
+  return glossary.replace(/<!--[\s\S]*?-->/g, "")
     .split(/\r?\n/)
     .filter((l) => !l.trim().startsWith("#"))
     .map((l) => l.replace(/^\s*[-*]\s*/, "").split(":")[0]!.trim())
@@ -89,7 +154,7 @@ export function glossaryNames(glossary: string) {
 
 /** Proper nouns for Whistle's keyword biasing, so it spells fantasy names right. */
 export function sttKeywords(extraNames: string[], folder?: string | null) {
-  const { glossaryFile, actorNames } = loadCampaign(folder);
+  const { glossaryFile, names } = loadCampaign(folder);
   // Party and glossary first: if the list is long, those matter most.
-  return [...new Set([...extraNames, ...glossaryNames(glossaryFile), ...actorNames])].slice(0, 150);
+  return uniqueNames([...extraNames, ...glossaryNames(glossaryFile), ...names.filter(n => n.length <= 40)]).slice(0, 150);
 }

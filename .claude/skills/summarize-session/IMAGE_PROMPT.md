@@ -4,7 +4,7 @@ verify.py fills it in from the finished story and saves it as the session's stor
   {{TITLE}}       the story's title (its "# " line)
   {{SUMMARY}}     the High level summary (or the start of The story, or of the first section, when the template has none)
   {{CHARACTERS}}  the party, e.g. "Sparrow, a half-elf female Rogue 5" (from the Foundry sheets)
-Comments like this one are left out. A campaign can have its own on the Console's Campaign tab.
+Comments like this one are left out. A campaign can have its own on the Console's Campaigns tab.
 -->
 A wide banner illustration, about three times as wide as it is tall, for a chapter of a high-fantasy campaign chronicle titled "{{TITLE}}".
 

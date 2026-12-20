@@ -2,6 +2,49 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "vocabulary": {
+      "type": "object",
+      "properties": {
+        "scenes": {
+          "maxItems": 5000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "items": {
+          "maxItems": 5000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "spells": {
+          "maxItems": 5000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "journals": {
+          "maxItems": 5000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      },
+      "required": [
+        "scenes",
+        "items",
+        "spells",
+        "journals"
+      ]
+    },
     "world": {
       "default": null,
       "type": [

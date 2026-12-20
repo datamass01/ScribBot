@@ -4,7 +4,7 @@ and verify.py (checks a story against it), and the campaign's writing files.
 The skeleton lives in template.md next to this file: its "## " headings, in order, are the
 sections, and a "---" line splits the story side from the table side. A campaign can replace
 it, the writing prompt (PROMPT.md) and the banner image prompt (IMAGE_PROMPT.md) with its own
-files, edited on the Console's Campaign tab (CAMPAIGN_FILES below). Call use(<campaign folder>)
+files, edited on the Console's Campaigns tab (CAMPAIGN_FILES below). Call use(<campaign folder>)
 before reading SECTIONS or calling template(). Limits and table columns are here. Standard
 library only.
 """
@@ -18,7 +18,7 @@ SKILL_DIR = Path(__file__).resolve().parent
 REPO = SKILL_DIR.parents[2]
 
 # A campaign's own writing files (CAMPAIGN_DIR/<campaign folder>/<name>), else the shared
-# CAMPAIGN_DIR/<name>, else the skill's default. The Console's Campaign tab uses the same rule.
+# CAMPAIGN_DIR/<name>, else the skill's default. The Console's Campaigns tab uses the same rule.
 CAMPAIGN_FILES = {
     "summary-prompt.md": SKILL_DIR / "PROMPT.md",
     "summary-template.md": SKILL_DIR / "template.md",

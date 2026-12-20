@@ -7,7 +7,7 @@ import { isProcessing, processingProgress } from "../pipeline.js";
 import { mergedInto } from "../merge.js";
 import { resolveParticipant } from "../participants.js";
 import { readTimeline } from "../timeline.js";
-import { canAutostart, workerHealth } from "../worker-client.js";
+import { canAutostart, workerHealth, workerStartFailedAt } from "../worker-client.js";
 import { allowedOrigins } from "./origins.js";
 import { PipelineTracker } from "./pipeline.js";
 import { llmProblem, llmStatus } from "../summarize/readiness.js";
@@ -58,11 +58,13 @@ async function workerStatus() {
   const t0 = Date.now();
   // autostart: the bot starts this worker when there's work, so "not reachable" can just mean idle.
   const autostart = canAutostart();
+  // startFailedAt: the bot tried to start it and it never answered (so not just idle).
+  const startFailedAt = autostart ? workerStartFailedAt() : null;
   try {
     const health = await workerHealth(2000);
-    return { reachable: true, latencyMs: Date.now() - t0, url: config.workerUrl, autostart, ...health, error: null };
+    return { reachable: true, latencyMs: Date.now() - t0, url: config.workerUrl, autostart, startFailedAt: null, ...health, error: null };
   } catch (err) {
-    return { reachable: false, latencyMs: null, url: config.workerUrl, autostart, error: (err as Error).message };
+    return { reachable: false, latencyMs: null, url: config.workerUrl, autostart, startFailedAt, error: (err as Error).message };
   }
 }
 
@@ -174,7 +176,9 @@ export async function buildStatus(store: Store, sources: MonitorSources, foundry
     warnings.push(`The worker's speech-to-text model failed to load: ${worker.loadError}`);
   }
   // A worker the bot starts on demand is meant to be down while there's nothing to transcribe.
-  if (!worker.reachable && (recordings.length || !canAutostart())) {
+  if (!worker.reachable && worker.startFailedAt && !recordings.length) {
+    warnings.push("The transcription worker didn't start when there was work for it. See data/logs/worker-launch.log.");
+  } else if (!worker.reachable && (recordings.length || !canAutostart())) {
     warnings.push(
       recordings.length
         ? "Transcription worker is unreachable. Clips will wait on disk until it is back."
@@ -208,7 +212,7 @@ export async function buildStatus(store: Store, sources: MonitorSources, foundry
     }
     if (!headless.url) {
       warnings.push(
-        `${headless.campaign ?? "The campaign being played"} has no Foundry address, so ScribBot doesn't join Foundry for it. Set one in the Console's Campaign tab.`,
+        `${headless.campaign ?? "The campaign being played"} has no Foundry address, so ScribBot doesn't join Foundry for it. Set one in the Console's Campaigns tab.`,
       );
     }
     const origin = headless.url ? safeOrigin(headless.url) : null;
@@ -216,7 +220,7 @@ export async function buildStatus(store: Store, sources: MonitorSources, foundry
       warnings.push(`FOUNDRY_ORIGINS doesn't include ${origin}, so the headless Foundry client can't reach the bot's API.`);
     }
     if (headless.url && !headless.passwordSet) {
-      const where = headless.campaign ? `in the Campaign tab (${headless.campaign}) or FOUNDRY_PASSWORD in .env` : "in .env (FOUNDRY_PASSWORD) or the Campaign tab";
+      const where = headless.campaign ? `in the Campaigns tab (${headless.campaign}) or FOUNDRY_PASSWORD in .env` : "in .env (FOUNDRY_PASSWORD) or the Campaigns tab";
       warnings.push(`No Foundry password is set. Give the ${headless.user} Foundry user a password and set it ${where}.`);
     }
     if (headless.state === "connected" && headless.expectedWorld && headless.world && headless.world !== headless.expectedWorld) {
@@ -242,7 +246,7 @@ export async function buildStatus(store: Store, sources: MonitorSources, foundry
     recordings,
     worker,
     llm,
-    /** The campaign being played: where new recordings go and whose Foundry server is joined. `chosen`: picked in the Campaign tab. */
+    /** The campaign being played: where new recordings go and whose Foundry server is joined. `chosen`: picked in the Campaigns tab. */
     campaign: playing
       ? { id: playing.id, name: campaignName(playing), world: playing.world_id, chosen: Boolean(playing.selected_at), unassigned: playing.folder === UNASSIGNED_FOLDER }
       : null,

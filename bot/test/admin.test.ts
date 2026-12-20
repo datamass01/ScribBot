@@ -303,7 +303,7 @@ describe("Console admin API", () => {
     store.deleteCampaign(c.id);
   });
 
-  it("manages campaigns for the Campaign tab without ever returning a password", async () => {
+  it("manages campaigns for the Campaigns tab without ever returning a password", async () => {
     const created = await call("POST", "/admin/campaigns", { name: "Curse of Strahd" });
     expect(created.status).toBe(200);
     const id = created.body.campaign.id;

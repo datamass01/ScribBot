@@ -155,6 +155,7 @@ def test_setup_checks_accept_an_idle_autostart_worker(tmp_path):
         return next(c for c in checks if c["id"] == "worker")
 
     assert worker_check({"reachable": False, "autostart": True, "url": "http://127.0.0.1:7421"})["state"] == "ok"
+    assert worker_check({"reachable": False, "autostart": True, "startFailedAt": "2026-12-20"})["state"] == "err"
     assert worker_check({"reachable": False, "autostart": False, "url": "http://127.0.0.1:7421"})["state"] == "warn"
 
 

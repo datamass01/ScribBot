@@ -59,9 +59,12 @@ describe("worker autostart", () => {
     let launches = 0;
     vi.stubGlobal("fetch", refused);
     client.setWorkerLauncher(() => launches++, { waitMs: 200 });
+    expect(client.workerStartFailedAt()).toBeNull();
     await expect(client.transcribeClip("/data/r", "a.wav", [], true)).rejects.toThrow(/unreachable/);
     await expect(client.transcribeClip("/data/r", "b.wav", [], true)).rejects.toThrow(/unreachable/);
     expect(launches).toBe(1);
+    // /status tells this failed start apart from an idle worker.
+    expect(client.workerStartFailedAt()).toMatch(/^\d{4}-/);
   });
 
   it("leaves a running worker alone", async () => {

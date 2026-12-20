@@ -6,6 +6,7 @@ import { config } from "../config.js";
 import { ALL_CAMPAIGNS, UNASSIGNED_FOLDER, campaignName as nameOf, gameFolderOf, type CampaignRow, type SessionRow, type Store } from "../db.js";
 import { bus } from "../events.js";
 import { mergedInto, unusableReason } from "../merge.js";
+import { clearVocabulary } from "../campaign.js";
 import { foundryActorsFile, sessionPaths, sessionRecordings } from "../paths.js";
 import { isProcessing, processingProgress, purgeExpiredAudio } from "../pipeline.js";
 import { findStoryFile, loadStory, storyAsset, storyPath } from "../story.js";
@@ -511,7 +512,7 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
 
   // ---------- campaigns (one per Foundry world) and the folder layout ----------
 
-  // The Campaign tab: what each campaign is (name, world, Foundry server) and which one is being played.
+  // The Campaigns tab: what each campaign is (name, world, Foundry server) and which one is being played.
   // Passwords never leave the bot: only whether one is set.
   const campaignView = (c: CampaignRow, def: CampaignRow | null, all: SessionRow[]) => ({
     id: c.id,
@@ -539,7 +540,7 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
       const def = store.defaultCampaign({ create: false });
       return {
         campaigns: store.listCampaigns().map((c) => campaignView(c, def, all)),
-        /** The campaign chosen in the Campaign tab (null: the world Foundry synced last decides). */
+        /** The campaign chosen in the Campaigns tab (null: the world Foundry synced last decides). */
         chosenId: store.selectedCampaign()?.id ?? null,
         /** The world of the last roster sync: its Foundry users can be mapped in that world's campaign. */
         rosterWorld: store.getMeta("roster_world"),
@@ -586,6 +587,7 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
       const body = CampaignPatch.parse(req.body);
       if (body.alias !== undefined) store.setCampaignAlias(c.id, body.alias?.trim() || null);
       store.updateCampaign(c.id, body);
+      if (store.getCampaign(c.id)?.world_id !== c.world_id) clearVocabulary(c.folder);
       // Field names only: never the values (the password).
       const changed = Object.keys(body).filter((k) => body[k as keyof typeof body] !== undefined);
       if (changed.length) console.log(`[admin] campaign "${nameOf(store.getCampaign(c.id)!)}": ${changed.join(", ")} changed`);
@@ -603,6 +605,7 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
       if (!c) throw new HttpError(404, "No such campaign.");
       const wasPlaying = store.defaultCampaign({ create: false })?.id === c.id;
       store.deleteCampaign(c.id);
+      clearVocabulary(c.folder);
       console.log(`[admin] campaign "${nameOf(c)}" deleted`);
       if (wasPlaying) deps.campaignChanged?.();
       return { ok: true };

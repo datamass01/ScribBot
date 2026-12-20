@@ -56,6 +56,18 @@ export const ago = (iso) => (iso ? `${dur((Date.now() - Date.parse(iso)) / 1000)
 export const pill = (cls, text, title = "") => `<span class="pill ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
 export const rows = (pairs) => `<dl>${pairs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
 
+/**
+ * Sets `el`'s HTML only when it differs from what was set last, so a poll that finds nothing new
+ * leaves focus, selection and screen readers alone. Returns whether it changed.
+ */
+const lastHtml = new WeakMap();
+export function setHtml(el, html) {
+  if (!el || lastHtml.get(el) === html) return false;
+  lastHtml.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
+
 // ---------- toasts
 export function toast(text, kind = "") {
   const el = document.createElement("div");

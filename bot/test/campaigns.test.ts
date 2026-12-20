@@ -1,4 +1,4 @@
-// The Campaign tab: choosing the campaign being played, each campaign's own Foundry server,
+// The Campaigns tab: choosing the campaign being played, each campaign's own Foundry server,
 // character mappings and notes, and the migration that keeps older mappings for every campaign.
 import Database from "better-sqlite3";
 import fs from "node:fs";
