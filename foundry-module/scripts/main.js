@@ -13,6 +13,7 @@
  *  - creates the journal entry, relayed over Foundry's socket when the bridge is a player
  *  - writes users' "Discord ID" flags from the bot's /scrib map links (roster.link), relayed the same way
  */
+import { worldVocabulary } from "./vocabulary.js";
 import { actorDetails, changesDetails, hasDetails, isDetailItem } from "./actors.js";
 import { buildJournalPages, buildStoryPages } from "./journal.js";
 import { bridgeRole, journalTarget, planDiscordLinks, shouldExportMessage } from "./roles.js";
@@ -217,7 +218,7 @@ class Bridge {
       ...(hasDetails(a) ? actorDetails(a) : {}),
     }));
     // worldTitle names the campaign in the ScribBot Console (the bot files it under the world id).
-    const body = { world: game.world.id, worldTitle: game.world.title ?? null, users, actors, ...(sessionId ? { sessionId } : {}) };
+    const body = { world: game.world.id, worldTitle: game.world.title ?? null, users, actors, vocabulary: worldVocabulary(game), ...(sessionId ? { sessionId } : {}) };
     const res = await this.api("/roster", { method: "POST", body });
     log(`roster synced: ${res.users} users, ${res.actors} actors`);
   }
@@ -648,7 +649,15 @@ Hooks.on("updateUser", resync);
 Hooks.on("createActor", resync);
 Hooks.on("deleteActor", resync);
 Hooks.on("updateActor", (actor, changes) => changesDetails(changes) && resync());
-for (const hook of ["createItem", "updateItem", "deleteItem"]) Hooks.on(hook, (item) => isDetailItem(item) && resync());
+for (const type of ["Scene", "JournalEntry", "Item"]) {
+  for (const op of ["create", "update", "delete"]) {
+    Hooks.on(op + type, (doc, changes) => {
+      if (doc.pack) return;
+      if (op !== "update" || "name" in changes || "type" in changes || "ownership" in changes ||
+          (type === "Item" && isDetailItem(doc))) resync();
+    });
+  }
+}
 
 // ---------------------------------------------------------------- journal sidebar button
 

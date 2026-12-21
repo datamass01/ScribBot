@@ -54,8 +54,17 @@ function Test-Worker {
 }
 
 # --- Worker ----------------------------------------------------------------
+# WORKER_AUTOSTART (default on) and a worker on this machine: the bot starts it when there's work,
+# and it exits by itself once idle with the bot down (WORKER_IDLE_EXIT_MINUTES).
+$autostart = $true
+$line = Select-String -Path (Join-Path $root ".env") -Pattern '^\s*WORKER_AUTOSTART\s*=\s*(\S+)' | Select-Object -First 1
+if ($line -and $line.Matches[0].Groups[1].Value.Trim('"', "'") -match '^(false|0|no|off)$') { $autostart = $false }
+$localWorker = ([Uri]$workerUrl).Host -in @("127.0.0.1", "localhost", "[::1]", "::1")
+
 if (Test-Worker) {
     Write-Host "[start] Worker already running at $workerUrl"
+} elseif ($autostart -and $localWorker) {
+    Write-Host "[start] The bot starts the worker when there's work (WORKER_AUTOSTART)"
 } else {
     Write-Host "[start] Starting worker in a new window..."
     # Through start-worker.ps1, so the worker window is supervised too.

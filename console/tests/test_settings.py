@@ -1,4 +1,4 @@
-"""The Configuration tab's rules, against the real generated catalog and .env.example."""
+"""The Settings tab's rules, against the real generated catalog and .env.example."""
 
 from __future__ import annotations
 

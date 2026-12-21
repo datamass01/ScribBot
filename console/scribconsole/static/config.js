@@ -1,6 +1,9 @@
-// Configuration: the setup checklist and a form for .env, built from shared/schemas/settings.json.
-// Secrets never come to the page: it only knows whether one is set, and can replace or clear it.
+// Settings (formerly Configuration): the setup checklist and a form for .env, built from
+// shared/schemas/settings.json. Secrets never come to the page: it only knows whether one is set,
+// and can replace or clear it. Other pages link to one check (#settings?check=<id>&back=<hash>): it's
+// highlighted, its settings group is opened, and a link leads back to the task that needed it.
 import { $, api, attempt, confirmDialog, esc, openDialog, pill, toast } from "./util.js";
+import { CHECK_GROUP } from "./state.js";
 import { restartWorker } from "./monitoring.js";
 
 let root = null;
@@ -17,21 +20,31 @@ let modelLists = {}; // provider -> list | {loading: true} | {failed: message}
 let pendingRestart = {}; // process -> {keys}: saved settings it hasn't restarted with yet
 let group = null;
 let status = null;
+let focusCheck = null; // the setup check another page linked to
+let backHref = null; // where that page was
 
 const PROC_LABEL = { bot: "bot", worker: "worker", console: "console" };
-// Set per campaign in the Campaign tab now, so the form doesn't show them. A campaign without an
+// Set per campaign in the Campaigns tab now, so the form doesn't show them. A campaign without an
 // address joins nothing; .env's FOUNDRY_URL applies only while no campaign is being played, and
 // FOUNDRY_USER / FOUNDRY_PASSWORD are the fallback login.
 const CAMPAIGN_KEYS = new Set(["FOUNDRY_URL", "FOUNDRY_USER", "FOUNDRY_PASSWORD"]);
 
-export function show(el, s) {
+export function show(el, s, route) {
   root = el;
   status = s;
+  focusCheck = route?.params?.check || null;
+  // Only a link back into the Console: never somewhere else.
+  backHref = /^#[a-z]/i.test(route?.params?.back || "") ? route.params.back : null;
+  if (focusCheck && CHECK_GROUP[focusCheck]) group = CHECK_GROUP[focusCheck];
   if (!root.dataset.ready) {
     root.innerHTML = `
+      <h1 class="sr-only">Settings</h1>
+      <div id="c-back"></div>
       <section class="card" id="c-setup"><div class="card-head"><h2>Setup checklist</h2></div><p class="muted">Checking…</p></section>
-      <div id="c-restart"></div>
-      <section class="card" id="c-form"><p class="muted">Loading settings…</p></section>
+      <div class="settings-workspace">
+        <div id="c-restart"></div>
+        <section class="card" id="c-form"><p class="muted">Loading settings…</p></section>
+      </div>
       <div class="savebar" id="c-savebar" hidden>
         <span class="count" id="c-count"></span>
         <button data-act="discard">Discard</button>
@@ -45,6 +58,9 @@ export function show(el, s) {
       if (Object.keys(edits).length) e.preventDefault();
     });
   }
+  $("c-back").innerHTML = backHref
+    ? `<div class="notice info row"><a href="${esc(backHref)}">← Back to where you were</a>
+        <span class="muted small">Fix the item marked below, save, and restart if asked. Then go back.</span></div>` : "";
   load();
   loadSetup();
 }
@@ -67,7 +83,7 @@ async function load() {
     $("c-form").innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
     return;
   }
-  group = group || view.groups[0];
+  group = view.groups.includes(group) ? group : view.groups[0];
   renderForm();
   renderRestart(view.pendingRestart || {});
 }
@@ -81,10 +97,16 @@ async function loadSetup() {
         ${bad ? pill("err", `${bad} to fix`) : pill("ok", "ready")}<span class="spacer"></span>
         ${view && !view.envExists ? `<button class="primary" data-act="create-env">Create .env from the template</button>` : ""}
         <button data-act="recheck">Check again</button></div>
-      <div class="checks">${r.checks.map((c) => `<div class="check-row">
+      <div class="checks">${r.checks.map((c) => `<div class="check-row ${c.id === focusCheck ? "focus" : ""}" data-check="${esc(c.id)}">
         <span class="icon ${c.state}">${icon[c.state] ?? "?"}</span>
         <div><b>${esc(c.label)}</b>${c.detail ? ` <span class="muted small">${esc(c.detail)}</span>` : ""}
           ${c.fix && c.state !== "ok" ? `<div class="fix">${esc(c.fix)}</div>` : ""}</div></div>`).join("")}</div>`;
+    const target = focusCheck && $("c-setup").querySelector(`[data-check="${CSS.escape(focusCheck)}"]`);
+    if (target) {
+      target.setAttribute("tabindex", "-1");
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+    }
   } catch (err) {
     $("c-setup").innerHTML = `<div class="card-head"><h2>Setup checklist</h2></div><p class="error-text">${esc(err.message)}</p>`;
   }
@@ -268,7 +290,7 @@ function renderForm() {
   const moved = view.settings.filter((s) => s.group === group && CAMPAIGN_KEYS.has(s.key));
   const movedNote = moved.length
     ? `<div class="setting"><div class="name"><b>Foundry server and login</b></div><div class="control"><div class="help">
-        The Foundry address, ScribBot's Foundry user and its password are set for each campaign in the <a href="#campaign">Campaign tab</a>.
+        The Foundry address, ScribBot's Foundry user and its password are set for each campaign in the <a href="#campaigns">Campaigns tab</a>.
         A campaign with no address set there doesn't join Foundry. <code>FOUNDRY_USER</code> and <code>FOUNDRY_PASSWORD</code> in .env are still the login for a campaign that doesn't set its own,
         and <code>FOUNDRY_URL</code> is only used while no campaign is being played.
       </div></div></div>` : "";
@@ -278,7 +300,7 @@ function renderForm() {
   const openAdvanced = advanced.some((s) => s.key in edits || (s.tuned && current(s) !== "" && current(s) !== s.default));
   $("c-form").innerHTML = `
     <div class="card-head"><h2>Settings</h2><span class="muted small"><code>${esc(view.envPath)}</code></span></div>
-    ${view.envExists ? "" : `<div class="notice warn">There's no .env yet. Create it from the template (above) before saving settings.</div>`}
+    ${view.envExists ? "" : `<div class="notice warn">There's no .env yet. Create it from the template in the setup checklist before saving settings.</div>`}
     <div class="groups" role="tablist">${view.groups.map((g) =>
       `<button data-group="${esc(g)}" aria-pressed="${g === group}">${esc(g)}${changedIn(g) ? " •" : ""}</button>`).join("")}</div>
     <div>${movedNote}${basic || (advanced.length || movedNote ? "" : `<p class="muted">Nothing to set here with the current choices.</p>`)}</div>
@@ -341,7 +363,14 @@ function onInput(e) {
 
 async function onClick(e) {
   const g = e.target.closest("[data-group]");
-  if (g) { group = g.dataset.group; return renderForm(); }
+  if (g) {
+    group = g.dataset.group;
+    renderForm();
+    // Switching groups from the sticky navigation should reveal the first field.
+    if ($("c-form").getBoundingClientRect().top < 52) $("c-form").scrollIntoView({ block: "start" });
+    $("c-form").querySelector('[data-group][aria-pressed="true"]')?.focus({ preventScroll: true });
+    return;
+  }
   const btn = e.target.closest("[data-act]");
   if (!btn) return;
   const key = btn.dataset.key;

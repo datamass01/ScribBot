@@ -9,6 +9,7 @@ import { reviseSummary, summarizeSession } from "./summarize/summarize.js";
 import type { LLMProvider } from "./summarize/provider.js";
 import type { SummaryFile } from "./summarize/schema.js";
 import { readTimeline } from "./timeline.js";
+import { writeStory, type ScriptRunner, type StoryWriteResult } from "./story-write.js";
 import { config } from "./config.js";
 import { unusableReason } from "./merge.js";
 import { transcribe, transcribeClip } from "./worker-client.js";
@@ -220,6 +221,66 @@ export async function reviseSession(
     log(`[pipeline] session ${session.number}: revising the summary failed: ${err instanceof Error ? err.stack : err}`);
     setStatus("complete", `Revising the summary failed: ${message}. The summary is unchanged.`);
     await notify(`⚠️ Revising session ${session.number}'s summary failed: ${message}\nThe summary is unchanged.`);
+    throw err;
+  } finally {
+    running.delete(sessionId);
+  }
+}
+
+/**
+ * Has the LLM write the session's story (the Console's Summary) with the summarize-session skill's
+ * scripts (story-write.ts). Runs under the same guard as processing, so nothing else summarizes it
+ * meanwhile. A failure leaves any story as it was, with the reason in the session's error.
+ */
+export async function writeStorySession(
+  store: Store,
+  sessionId: string,
+  opts: Pick<PipelineHooks, "notify" | "log"> & {
+    provider?: LLMProvider;
+    run?: ScriptRunner;
+    onStory?: (result: StoryWriteResult) => Promise<unknown> | void;
+  } = {},
+) {
+  const session = store.getSession(sessionId);
+  const blocker = processBlocker(session);
+  if (blocker || !session) throw new Error(blocker ?? "No such session.");
+  if (!fs.existsSync(sessionPaths(sessionId).transcriptJson)) throw new Error(`Session ${session.number} has no transcript yet.`);
+  running.add(sessionId);
+  const log = opts.log ?? console.log;
+  const before = session.status === "failed" ? "failed" : "complete";
+  const setStatus = (status: Parameters<Store["setSessionStatus"]>[1], error: string | null = null) => {
+    store.setSessionStatus(sessionId, status, error);
+    bus.emitEvent({ type: "session.status", sessionId, status, error });
+  };
+  try {
+    setStatus("summarizing");
+    const result = await writeStory(store, sessionId, { log, provider: opts.provider, run: opts.run });
+    store.markSummarized(sessionId);
+    // verify.py's remaining problems are the reviewer's call, and a CLI that made no banner says why:
+    // the session's notice lists both.
+    const notes = [
+      result.checked && !result.pass
+        ? `The summary was written, but verify.py still finds ${result.failures.length} problem(s); check them when reviewing: ` +
+          result.failures.slice(0, 3).join(" · ") + (result.failures.length > 3 ? " · …" : "")
+        : null,
+      result.banner.asked && !result.banner.file ? result.banner.note : null,
+    ].filter(Boolean);
+    setStatus("complete", notes.length ? notes.join(" ") : null);
+    try {
+      await opts.onStory?.(result);
+    } catch (err) {
+      log(`[pipeline] notify failed: ${err}`);
+    }
+    return result;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`[pipeline] session ${session.number}: writing the story failed: ${err instanceof Error ? err.stack : err}`);
+    setStatus(before, `Writing the summary failed: ${message}`);
+    try {
+      await opts.notify?.(`⚠️ Writing session ${session.number}'s summary failed: ${message}`);
+    } catch (e) {
+      log(`[pipeline] notify failed: ${e}`);
+    }
     throw err;
   } finally {
     running.delete(sessionId);

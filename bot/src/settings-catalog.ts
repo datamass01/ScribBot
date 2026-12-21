@@ -1,7 +1,7 @@
 import { defaultModel } from "./summarize/defaults.js";
 
 /**
- * Every .env variable, described for the Console's Configuration tab (docs/console-design.md §4.4).
+ * Every .env variable, described for the Console's Settings tab (docs/console-design.md §4.4).
  * `npm run schemas` writes it to shared/schemas/settings.json, which the Console reads; it never
  * hard-codes a variable. Tests keep it in step with the bot's EnvSchema (config.ts), the worker's
  * Settings (worker/scribworker/config.py) and .env.example.
@@ -85,13 +85,13 @@ export const SETTINGS: Setting[] = [
     help: "Have the bot join Foundry itself in a headless browser, as the module's Bridge user, so nobody has to keep a browser open." },
   { key: "FOUNDRY_URL", group: "Foundry", label: "Foundry URL", type: "url", default: "", readBy: BOT,
     blankMeans: "the first Foundry address", showIf: { key: "FOUNDRY_HEADLESS", values: ["session", "always"] },
-    help: "Foundry's base URL for the headless client while no campaign is being played. A campaign's address is set in the Console's Campaign tab, and a campaign without one joins nothing. It must also be in the Foundry addresses above." },
+    help: "Foundry's base URL for the headless client while no campaign is being played. A campaign's address is set in the Console's Campaigns tab, and a campaign without one joins nothing. It must also be in the Foundry addresses above." },
   { key: "FOUNDRY_USER", group: "Foundry", label: "Foundry user", type: "string", default: "ScribBot", readBy: BOT,
     showIf: { key: "FOUNDRY_HEADLESS", values: ["session", "always"] },
-    help: "The Foundry player the headless client logs in as, unless the campaign being played sets its own (Campaign tab). Set it as the module's Bridge user." },
+    help: "The Foundry player the headless client logs in as, unless the campaign being played sets its own (Campaigns tab). Set it as the module's Bridge user." },
   { key: "FOUNDRY_PASSWORD", group: "Foundry", label: "Foundry password", type: "secret", default: "", readBy: BOT,
     showIf: { key: "FOUNDRY_HEADLESS", values: ["session", "always"] },
-    help: "That user's password, unless the campaign being played sets its own (Campaign tab)." },
+    help: "That user's password, unless the campaign being played sets its own (Campaigns tab)." },
   { key: "FOUNDRY_BROWSER", group: "Foundry", label: "Browser", type: "string", default: "", readBy: BOT, advanced: true,
     blankMeans: "msedge on Windows", showIf: { key: "FOUNDRY_HEADLESS", values: ["session", "always"] },
     help: "msedge, chrome, chromium, or a path to a Chromium-based browser." },
@@ -167,6 +167,12 @@ export const SETTINGS: Setting[] = [
     help: "After this many model errors in a row, reload the model; if that fails the worker restarts (0 = never)." },
   { key: "WORKER_SLOW_CLIP_SECONDS", group: "Transcription", label: "Log slow clips after (seconds)", type: "number", default: "60", min: 0,
     readBy: WORKER, advanced: true, help: "Log a clip that has been transcribing longer than this (0 = never)." },
+  { key: "WORKER_AUTOSTART", group: "Transcription", label: "Start the worker when there's work", type: "bool", default: "true",
+    options: yesNo, readBy: ["bot", "console"],
+    help: "The bot starts the worker (start-worker.ps1, with no window; the Console's System tab shows whether it's running) when a recording starts or a session needs transcribing, instead of start.ps1 starting it up front. Only for a worker on this machine (WORKER_URL on 127.0.0.1 or localhost)." },
+  { key: "WORKER_IDLE_EXIT_MINUTES", group: "Transcription", label: "Stop an idle worker after (minutes)", type: "number", default: "15", min: 0,
+    readBy: WORKER,
+    help: "The worker exits once it has had nothing queued or running for this long while the bot is down (0 = never). The bot starts it again when there's work." },
 
   // ---------------------------------------------------------------- Summaries
   { key: "LLM_PROVIDER", group: "Summaries", live: true, label: "Provider", type: "enum", default: "anthropic", readBy: ["bot", "console"],
@@ -268,7 +274,7 @@ export const SETTINGS: Setting[] = [
   { key: "DATA_DIR", group: "Storage and retention", label: "Data folder", type: "path", default: "./data", readBy: ALL, advanced: true,
     help: "Recordings, transcripts, summaries, logs and the database. Relative paths start at the repo root." },
   { key: "CAMPAIGN_DIR", group: "Storage and retention", label: "Campaign folder", type: "path", default: "./campaign", readBy: ALL, advanced: true,
-    help: "glossary.md and context.md: names and lore for speech-to-text and the summarizer. Each campaign's own are in <campaign folder>/ inside it (the Console's Campaign tab); the ones at the top are shared." },
+    help: "glossary.md and context.md: names and lore for speech-to-text and the summarizer. Each campaign's own are in <campaign folder>/ inside it (the Console's Campaigns tab); the ones at the top are shared." },
   { key: "DELETE_AUDIO_AFTER_TRANSCRIBE", group: "Storage and retention", label: "Delete audio once transcribed", type: "bool", default: "true",
     options: yesNo, readBy: ALL,
     help: "Each clip is transcribed as soon as the speaker pauses and its audio deleted. Saves disk, but sessions can't be re-transcribed later." },
@@ -281,10 +287,10 @@ export const SETTINGS: Setting[] = [
     readBy: ["console"], help: "Show how long a session will be kept in the trash before it moves there. \"Don't show this again\" in that dialog sets this to No." },
 
   // ---------------------------------------------------------------- Network
-  { key: "API_HOST", group: "Network", label: "Bot API address", type: "string", default: "127.0.0.1", readBy: ["bot", "console"], advanced: true,
+  { key: "API_HOST", group: "Network", label: "Bot API address", type: "string", default: "127.0.0.1", readBy: ALL, advanced: true,
     help: "Keep 127.0.0.1 unless the bot sits behind an HTTPS proxy.",
     warnings: [{ when: { eq: "0.0.0.0" }, text: "The bot's API would answer the whole network." }] },
-  { key: "API_PORT", group: "Network", label: "Bot API port", type: "int", default: "7420", min: 1, max: 65535, readBy: ["bot", "console"], advanced: true,
+  { key: "API_PORT", group: "Network", label: "Bot API port", type: "int", default: "7420", min: 1, max: 65535, readBy: ALL, advanced: true,
     help: "The Foundry module and the Console reach the bot here." },
   { key: "WORKER_URL", group: "Network", label: "Worker URL", type: "url", default: "http://127.0.0.1:7421", readBy: ALL, advanced: true,
     help: "The transcription worker listens on this address." },

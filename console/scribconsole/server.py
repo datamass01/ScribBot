@@ -1,4 +1,4 @@
-"""The ScribBot Console: one local page with Sessions, Campaign, Monitoring and Configuration tabs.
+"""The ScribBot Console: one local page with Sessions, Campaigns, System and Settings tabs.
 
     python -m scribconsole            # serves http://127.0.0.1:7422/ and opens your browser
     python -m scribconsole --no-browser --port 7500 --no-log-file
@@ -41,7 +41,37 @@ STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=
                 ".svg": "image/svg+xml"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 MAX_BODY = 2 * 1024 * 1024
-CAMPAIGN_FILES = {"glossary": "glossary.md", "context": "context.md"}
+CAMPAIGN_FILES = {"glossary": "glossary.md", "context": "context.md",
+                  "summary-prompt": "summary-prompt.md", "summary-template": "summary-template.md", "image-prompt": "image-prompt.md"}
+# How a campaign's summary is written: the summarize-session skill reads these (layout.py), and
+# falls back to its own defaults when neither the campaign nor the shared folder has one.
+SKILL_DIR = REPO_ROOT / ".claude" / "skills" / "summarize-session"
+WRITING_FILES = {"summary-prompt", "summary-template", "image-prompt"}
+_layout: Any = None
+
+
+def skill_layout() -> Any:
+    """The skill's layout.py (standard library only), for its defaults and its template rules; None if it's missing."""
+    global _layout
+    if _layout is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("scribskill_layout", SKILL_DIR / "layout.py")
+        if not spec or not spec.loader or not (SKILL_DIR / "layout.py").exists():
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _layout = module
+    return _layout
+
+
+def writing_file_problems(name: str, text: str) -> list[str]:
+    """Why a summary template or image prompt can't be used (the skill's own rules), or []."""
+    layout = skill_layout()
+    if name == "summary-prompt":
+        return [] if text.strip() else ["is empty"]
+    if layout is None:
+        return []
+    return layout.template_problems(text) if name == "summary-template" else layout.image_prompt_problems(text)
 # Changes to these need the Console itself restarted; every other Console setting applies on save.
 CONSOLE_RESTART_KEYS = {"CONSOLE_PORT", "MONITOR_LOG_DIR"}
 # Bot actions that join voice or wait for a model get a longer timeout.
@@ -239,7 +269,7 @@ class Console:
             self.audit.event(f"worker {action} ({reason})")
         return reply.status, reply.body if isinstance(reply.body, dict) else {"ok": reply.status < 400}
 
-    # ---- campaign notes: CAMPAIGN_DIR/<campaign folder>/<file> (the Campaign tab), or the shared CAMPAIGN_DIR/<file>
+    # ---- campaign notes: CAMPAIGN_DIR/<campaign folder>/<file> (the Campaigns tab), or the shared CAMPAIGN_DIR/<file>
 
     def campaign_file(self, name: str, folder: str | None = None) -> Path | None:
         file = CAMPAIGN_FILES.get(name)
@@ -253,10 +283,24 @@ class Console:
         if not file:
             return None
         shared = self.campaign_file(name)
-        if file.exists() or not folder:
-            return {"path": str(file), "exists": file.exists(), "inherited": False, "text": file.read_text("utf-8") if file.exists() else ""}
-        return {"path": str(file), "exists": False, "inherited": shared.exists(), "sharedPath": str(shared),
-                "text": shared.read_text("utf-8") if shared.exists() else ""}
+        if file.exists():
+            return {"path": str(file), "exists": True, "inherited": False, "text": file.read_text("utf-8")}
+        if folder and shared.exists():
+            return {"path": str(file), "exists": False, "inherited": True, "sharedPath": str(shared), "text": shared.read_text("utf-8")}
+        # Writing files nobody has changed yet: the skill's built-in default.
+        layout = skill_layout() if name in WRITING_FILES else None
+        default = layout.CAMPAIGN_FILES.get(CAMPAIGN_FILES[name]) if layout else None
+        if default and default.exists():
+            return {"path": str(file), "exists": False, "inherited": False, "default": True, "defaultPath": str(default),
+                    "text": default.read_text("utf-8")}
+        return {"path": str(file), "exists": False, "inherited": False, "text": ""}
+
+    def reset_campaign_file(self, name: str, folder: str | None) -> Path | None:
+        """Remove a campaign's own summary prompt, template or image prompt, so it goes back to the shared one or the default."""
+        file = self.campaign_file(name, folder) if name in WRITING_FILES else None
+        if file and file.exists():
+            file.unlink()
+        return file
 
 
 def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
@@ -297,6 +341,12 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     return self._json(200, console.setup())
                 if path.startswith("/api/campaign/"):
                     folder = parse_qs(url.query).get("campaign", [None])[0]
+                    if path == "/api/campaign/vocabulary" and folder and SAFE_FOLDER.fullmatch(folder):
+                        cache = console.cfg.data_dir / "campaigns" / folder / "foundry-vocabulary.json"
+                        try:
+                            return self._json(200, json.loads(cache.read_text("utf-8")))
+                        except FileNotFoundError:
+                            return self._json(200, {"groups": {}, "syncedAt": None})
                     note = console.read_campaign_file(path.rsplit("/", 1)[1], folder)
                     if not note:
                         return self._json(404, {"ok": False, "error": "no such file"})
@@ -367,11 +417,20 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     file = console.campaign_file(path.rsplit("/", 1)[1], parse_qs(url.query).get("campaign", [None])[0])
                     if not file or not isinstance(body, dict) or not isinstance(body.get("text"), str):
                         return self._json(400, {"ok": False, "error": "expected {text}"})
+                    problems = writing_file_problems(path.rsplit("/", 1)[1], body["text"])
+                    if problems:
+                        return self._json(400, {"ok": False, "error": f"{file.name} " + "; ".join(problems) + ".", "problems": problems})
                     file.parent.mkdir(parents=True, exist_ok=True)
                     tmp = file.with_name(file.name + ".tmp")
                     tmp.write_text(body["text"], encoding="utf-8")
                     tmp.replace(file)
                     console.audit.event(f"campaign file saved: {file.relative_to(console.cfg.campaign_dir)}")
+                    return self._json(200, {"ok": True})
+                if path.startswith("/api/campaign/") and method == "DELETE":
+                    file = console.reset_campaign_file(path.rsplit("/", 1)[1], parse_qs(url.query).get("campaign", [None])[0])
+                    if not file:
+                        return self._json(400, {"ok": False, "error": "only the summary prompt, template and image prompt can be reset"})
+                    console.audit.event(f"campaign file reset to default: {file.relative_to(console.cfg.campaign_dir)}")
                     return self._json(200, {"ok": True})
                 return self._json(404, {"ok": False, "error": "not found"})
             except Exception as err:  # noqa: BLE001

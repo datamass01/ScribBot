@@ -1,6 +1,8 @@
-// Monitoring: the bot's dashboard and the old watchdog's offline page in one, fed by the Console's
-// /status (the bot's own when it's up, a stand-in built locally when it's down).
+// System (formerly Monitoring): the bot's dashboard and the old watchdog's offline page in one, fed by
+// the Console's /status (the bot's own when it's up, a stand-in built locally when it's down), plus
+// Maintenance: jobs run rarely (purging audio, updating the folder layout).
 import { $, api, attempt, ago, bytes, clock, confirmDialog, dur, esc, pill, rows, toast, when } from "./util.js";
+import { layoutPending, migrateLayout, purgeAudio } from "./maintenance.js";
 
 let root = null;
 let last = null;
@@ -9,10 +11,11 @@ let lastSeq = 0;
 let logTimer = null;
 let tickTimer = null;
 
-export function show(el, status) {
+export function show(el, status, route) {
   root = el;
   if (!root.dataset.ready) {
     root.innerHTML = `
+      <h1 class="sr-only">System</h1>
       <div class="stack" id="m-warnings"></div>
       <div id="m-pipeline"></div>
       <div id="m-recordings" class="stack"></div>
@@ -28,6 +31,15 @@ export function show(el, status) {
         </div>
         <div class="log" id="m-log"></div>
         <p class="muted small" id="m-log-note"></p>
+      </section>
+      <section class="card" id="m-maintenance" aria-labelledby="m-maint-h">
+        <div class="card-head"><h2 id="m-maint-h">Maintenance</h2></div>
+        <div class="stack">
+          <div class="row"><button data-maint="purge-audio">Purge expired audio now</button>
+            <span class="muted small">Deletes kept audio older than <code>AUDIO_RETENTION_DAYS</code> now, instead of waiting for the 6-hourly check. Transcripts and summaries stay.</span></div>
+          <div class="row"><button data-maint="layout">Update folder layout…</button>
+            <span class="muted small" id="m-layout-note">Moves sessions still in an older folder layout into their campaign's folder. Everything is backed up first.</span></div>
+        </div>
       </section>`;
     root.dataset.ready = "1";
     $("m-log-level").addEventListener("change", renderLogs);
@@ -36,6 +48,14 @@ export function show(el, status) {
   }
   if (status) update(status);
   pollLogs();
+  loadMaintenance();
+  if (route?.params?.focus === "maintenance") {
+    requestAnimationFrame(() => {
+      $("m-maintenance").scrollIntoView({ block: "start" });
+      $("m-maintenance").querySelector("[data-maint=layout]")?.focus({ preventScroll: true });
+    });
+  }
+  clearInterval(tickTimer); // show() runs again on each route within the tab
   tickTimer = setInterval(() => {
     for (const el of root.querySelectorAll("[data-elapsed]")) el.textContent = clock((Date.now() - Date.parse(el.dataset.elapsed)) / 1000);
   }, 1000);
@@ -59,8 +79,25 @@ export function update(s) {
   renderComponents(s);
 }
 
-// ---------- worker controls
+async function loadMaintenance() {
+  const n = await layoutPending();
+  const note = $("m-layout-note");
+  if (!note) return;
+  note.textContent = n === null ? "Needs the bot to be running. Moves sessions still in an older folder layout into their campaign's folder; everything is backed up first."
+    : n ? `${n} session${n === 1 ? " still uses" : "s still use"} an older folder layout, so ${n === 1 ? "it" : "they"} can't be merged or moved yet. Everything is backed up first.`
+    : "Every session uses the current folder layout.";
+}
+
+// ---------- worker controls and maintenance
 async function onClick(e) {
+  const maint = e.target.closest("button[data-maint]");
+  if (maint) {
+    maint.disabled = true;
+    if (maint.dataset.maint === "purge-audio") await purgeAudio();
+    else await migrateLayout();
+    maint.disabled = false;
+    return loadMaintenance();
+  }
   const btn = e.target.closest("button[data-worker]");
   if (!btn) return;
   const action = btn.dataset.worker;
@@ -193,10 +230,20 @@ function renderComponents(s) {
       : `<p class="muted">Needs the bot.</p>`);
   const w = s.worker || {};
   const live = w.liveClips;
-  const worker = card("Transcription worker", w.reachable ? (w.queued ? pill("info", `${w.queued} queued`) : pill("ok", "ready")) : pill("err", "unreachable"),
+  // A worker the bot starts on demand (WORKER_AUTOSTART) runs with no window and is meant to be down
+  // while there's nothing to transcribe: that's "not running", not a fault, unless a session is recording.
+  // A start that never answered is a fault, though: say so rather than "not running".
+  const failedStart = !w.reachable && w.autostart && w.startFailedAt;
+  const idle = !w.reachable && w.autostart && !failedStart && !(s.recordings || []).length;
+  const worker = card("Transcription worker",
+    w.reachable ? (w.paused ? pill("warn", "paused") : w.queued ? pill("info", `${w.queued} queued`) : pill("ok", "ready"))
+      : failedStart ? pill("err", "didn't start") : idle ? pill("info", "idle, starts when needed") : pill("err", "unreachable"),
     w.reachable ? rows([["Model", esc(w.model)], ["Device", esc(w.device)], ["Language", esc(w.language)], ["Queue", w.queued ?? "–"],
       ["Live clips", live ? `${live.done} done${live.failed ? `, <span class="error-text">${live.failed} failed</span>` : ""}` : "–"],
-      ["Latency", `${w.latencyMs} ms`]]) : `${rows([["URL", esc(w.url)]])}<p class="error-text">${esc(w.error)}</p>`);
+      ["Latency", `${w.latencyMs} ms`]])
+    : failedStart ? `${rows([["URL", esc(w.url)], ["Last try", esc(when(w.startFailedAt))]])}<p class="error-text">The bot tried to start it ${esc(ago(w.startFailedAt))} and it never answered. See <code>data/logs/worker-launch.log</code> and <code>data/logs/worker-*.log</code>; the bot tries again when there's work.</p>`
+    : idle ? `${rows([["URL", esc(w.url)]])}<p class="muted">Not running, and that's fine: the bot starts it, with no window, when a recording starts or a session needs transcribing. Its log is <code>data/logs/worker-*.log</code>.</p>`
+    : `${rows([["URL", esc(w.url)]])}<p class="error-text">${esc(w.error)}</p>`);
   const l = s.llm || {};
   const manual = l.autoSummarize === false;
   // Ready: a summary could run now. AUTO_SUMMARIZE only decides when it runs (the Runs row), so a

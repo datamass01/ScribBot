@@ -126,7 +126,9 @@ export const JournalAckSchema = z.object({
 });
 export type JournalAck = z.infer<typeof JournalAckSchema>;
 
+const worldNames = z.array(z.string().max(200)).max(5000);
 export const RosterPayloadSchema = z.object({
+  vocabulary: z.object({ scenes: worldNames, items: worldNames, spells: worldNames, journals: worldNames }).optional(),
   world: z.string().nullable().default(null),
   /** The world's title (game.world.title, module 0.7.1+): the campaign's name in the Console. */
   worldTitle: z.string().max(300).nullable().optional(),

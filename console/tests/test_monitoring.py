@@ -138,6 +138,27 @@ def test_offline_status_warns_about_an_unreachable_worker(tmp_path):
     assert any("worker is unreachable" in w for w in data["warnings"])
 
 
+def test_an_idle_autostart_worker_is_reported_as_such(tmp_path):
+    """WORKER_AUTOSTART: the bot starts the worker (headless) when there's work, so down is normal."""
+    data = sm.Monitor(make_config(tmp_path, worker_autostart=True), fake_fetch({})).status()
+    assert data["worker"]["reachable"] is False
+    assert data["worker"]["autostart"] is True
+    assert any("The bot starts it when there's work" in w for w in data["warnings"])
+    assert not any("worker is unreachable" in w for w in data["warnings"])
+
+
+def test_setup_checks_accept_an_idle_autostart_worker(tmp_path):
+    from scribconsole.setup_checks import NodeVersion, run_checks
+
+    def worker_check(worker):
+        checks = run_checks(tmp_path, {}, {"worker": worker}, NodeVersion(lambda: "v22.0.0"), True)
+        return next(c for c in checks if c["id"] == "worker")
+
+    assert worker_check({"reachable": False, "autostart": True, "url": "http://127.0.0.1:7421"})["state"] == "ok"
+    assert worker_check({"reachable": False, "autostart": True, "startFailedAt": "2026-12-20"})["state"] == "err"
+    assert worker_check({"reachable": False, "autostart": False, "url": "http://127.0.0.1:7421"})["state"] == "warn"
+
+
 def test_offline_status_only_warns_about_llm_setup_when_summarizing_automatically(tmp_path):
     manual = sm.Monitor(make_config(tmp_path), fake_fetch({})).status()
     assert manual["llm"]["autoSummarize"] is False

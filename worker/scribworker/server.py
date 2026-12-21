@@ -18,16 +18,23 @@ that have audio but no text yet (WORKER_RECOVER_HOURS): a restart costs time, no
 After WORKER_RELOAD_AFTER_FAILURES model errors in a row (a CUDA fault, say) the model is dropped
 and reloaded; if that fails the process exits non-zero so a supervisor restarts it (02 S7). A clip
 running longer than WORKER_SLOW_CLIP_SECONDS is logged with its path.
+
+The worker runs only while there's work: the bot starts it on demand (WORKER_AUTOSTART), and it
+exits with code 0 (so no supervisor restarts it) after WORKER_IDLE_EXIT_MINUTES with nothing queued
+or running while the bot's API doesn't answer.
 """
 
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import os
 import queue
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import wave
 from collections import deque
@@ -185,6 +192,9 @@ def create_app(
     preload: bool = False,
     recover: bool | None = None,
     exit_process: Callable[[int], None] = os._exit,
+    idle_exit_s: float | None = None,
+    idle_check_s: float | None = None,
+    bot_alive: Callable[[], bool] | None = None,
 ) -> FastAPI:
     settings = load_settings()
     data_root = (data_dir or settings.data_dir).resolve()
@@ -201,7 +211,8 @@ def create_app(
     pending: queue.PriorityQueue[tuple[int, int, Callable[[], None]]] = queue.PriorityQueue()
     order = itertools.count()  # FIFO within a priority
     live_clips = {"done": 0, "failed": 0}
-    state: dict = {"transcriber": None, "load_error": None, "paused_reason": None, "held": 0, "recovered": {"sessions": 0, "clips": 0}}
+    state: dict = {"transcriber": None, "load_error": None, "paused_reason": None, "held": 0, "busy": False,
+                   "recovered": {"sessions": 0, "clips": 0}}
     # Shared with MeteredTranscriber: the clip in progress, failures in a row, and reload bookkeeping.
     health: dict = {"current": None, "consecutive_failures": 0, "broken": False, "reloads": 0, "slow_logged": None}
     last_live: dict[Path, float] = {}  # session dir -> monotonic time of its last live clip
@@ -279,6 +290,7 @@ def create_app(
         while True:
             running.wait()
             _, _, task = pending.get()
+            state["busy"] = True
             if not running.is_set():  # paused while waiting for work: hold this task until resumed
                 state["held"] = 1
                 running.wait()
@@ -287,8 +299,45 @@ def create_app(
                 task()
             except Exception:  # noqa: BLE001 - the transcription thread must never die
                 log.exception("task failed")
+            finally:
+                state["busy"] = False
             if health["broken"]:
                 reload_model()
+
+    def idle() -> bool:
+        """Nothing queued, held or running, and no job waiting to be picked up."""
+        return not (pending.qsize() or state["held"] or state["busy"]) and all(
+            j.status not in ("queued", "running") for j in jobs.values()
+        )
+
+    def bot_is_up() -> bool:
+        """Any answer from the bot's API counts; only no answer at all means it's down."""
+        try:
+            urllib.request.urlopen(f"{settings.bot_url}/health", timeout=3).close()
+        except urllib.error.HTTPError:
+            return True
+        except Exception:  # noqa: BLE001 - refused, timed out, unresolvable: down
+            return False
+        return True
+
+    def idle_reaper(limit_s: float, check_s: float, bot_alive: Callable[[], bool]) -> None:
+        """Exit once the worker has been idle with the bot down for `limit_s` in a row (WORKER_IDLE_EXIT_MINUTES).
+
+        Exit code 0, so start-worker.ps1/.sh don't restart it; the bot starts it again when there's work.
+        """
+        since: float | None = None
+        while True:
+            time.sleep(check_s)
+            if not idle() or bot_alive():
+                since = None
+                continue
+            now = time.monotonic()
+            since = since if since is not None else now
+            if now - since >= limit_s:
+                log.info("idle with the bot down for %g min; exiting (the bot starts the worker again when there's work)", limit_s / 60)
+                logging.shutdown()
+                exit_process(0)
+                return
 
     def watchdog() -> None:
         """Log a clip that runs unusually long, once, so the culprit is known (02 S7)."""
@@ -316,6 +365,17 @@ def create_app(
                     glossaries[folder] = glossary_names(notes_file(settings.campaign_dir, "glossary.md", folder).read_text("utf-8"))
                 except OSError:
                     glossaries[folder] = []
+                if folder:
+                    try:
+                        cache = data_root / "campaigns" / folder / "foundry-vocabulary.json"
+                        names = json.loads(cache.read_text("utf-8"))["names"]
+                        unique = {}
+                        for name in glossaries[folder] + names:
+                            if isinstance(name, str) and 0 < len(name) <= 40:
+                                unique.setdefault(name.casefold(), name)
+                        glossaries[folder] = list(unique.values())[:150]
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass  # Older campaigns can still recover using the manual glossary.
             return glossaries[folder]
 
         for session_dir, file in found:
@@ -337,6 +397,11 @@ def create_app(
     exit_on_broken = preload  # the real server; tests never exit the process
     threading.Thread(target=run, daemon=True, name="transcriber").start()
     threading.Thread(target=watchdog, daemon=True, name="watchdog").start()
+    # The real server exits when idle with the bot down; tests opt in with idle_exit_s.
+    limit_s = idle_exit_s if idle_exit_s is not None else (settings.idle_exit_minutes * 60 if preload else 0)
+    if limit_s > 0:
+        check_s = idle_check_s if idle_check_s is not None else min(30.0, max(0.05, limit_s / 10))
+        threading.Thread(target=idle_reaper, args=(limit_s, check_s, bot_alive or bot_is_up), daemon=True, name="idle-exit").start()
     if preload:
         enqueue(PRIORITY_PRELOAD, preload_model)  # same thread as every transcription: the model is never shared
     # The real server preloads and recovers; tests opt in to each.

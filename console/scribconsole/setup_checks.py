@@ -1,5 +1,5 @@
-"""The setup checklist on the Configuration tab. Each check only reads (files, `node --version`,
-the status the Monitoring tab already has) and says how to fix what's missing."""
+"""The setup checklist on the Settings tab. Each check only reads (files, `node --version`,
+the status the System tab already has) and says how to fix what's missing."""
 
 from __future__ import annotations
 
@@ -81,12 +81,18 @@ def run_checks(repo: Path, values: dict[str, Any], status: dict[str, Any], node:
                          "" if venv.exists() else "In worker\\: py -3.13 -m venv .venv, then .venv\\Scripts\\pip install -e ."))
 
     worker = status.get("worker") or {}
-    if not worker.get("reachable"):
+    if not worker.get("reachable") and worker.get("autostart") and worker.get("startFailedAt"):
+        checks.append(_check("worker", "Transcription worker running", "err", "Automatic startup failed.",
+                             "Check data/logs/worker-launch.log and run .\\start-worker.ps1 to retry."))
+    elif not worker.get("reachable") and worker.get("autostart") and not status.get("recordings"):
+        checks.append(_check("worker", "Transcription worker running", "ok",
+                             "Not running now: the bot starts it, with no window, when there's work (WORKER_AUTOSTART)."))
+    elif not worker.get("reachable"):
         checks.append(_check("worker", "Transcription worker running", "warn", f"Not answering at {worker.get('url', '')}.",
                              "Start it with .\\start-worker.ps1 (or .\\start.ps1, which starts both)."))
     elif worker.get("loadError"):
         checks.append(_check("worker", "Transcription worker running", "err", f"Its model failed to load: {worker['loadError']}",
-                             "See the worker's window or data\\logs\\worker-*.log."))
+                             "See data\\logs\\worker-*.log (and worker-launch.log when the bot started it)."))
     else:
         checks.append(_check("worker", "Transcription worker running", "ok", f"{worker.get('model', '')} on {worker.get('device', '')}"))
 

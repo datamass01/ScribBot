@@ -618,14 +618,12 @@ def foundry_events(sess: dict, offset: float):
 
 # ---------------------------------------------------------------- campaign + people
 
-def campaign_folder_of(folder: Path) -> str | None:
-    """The campaign folder of a recording folder (data/campaigns/<folder>/sessions/...); the bot's campaignFolderOfPath()."""
-    m = re.search(r"(?:^|[\\/])campaigns[\\/]([^\\/]+)[\\/]sessions(?:[\\/]|$)", str(folder))
-    return m.group(1) if m else None
+# The campaign folder of a recording folder (data/campaigns/<folder>/sessions/...); the bot's campaignFolderOfPath().
+campaign_folder_of = layout.campaign_folder_of
 
 
 def read_campaign(folder: str | None = None):
-    """context.md and glossary.md of a campaign (campaign/<folder>/, written by the Console's Campaign tab), else the shared ones."""
+    """context.md and glossary.md of a campaign (campaign/<folder>/, written by the Console's Campaigns tab), else the shared ones."""
     base = (REPO / os.environ["CAMPAIGN_DIR"]).resolve() if os.environ.get("CAMPAIGN_DIR") else REPO / "campaign"
     out = {}
     for name in ("context.md", "glossary.md"):
@@ -633,9 +631,18 @@ def read_campaign(folder: str | None = None):
         p = own if own and own.exists() else base / name
         txt = p.read_text(encoding="utf-8") if p.exists() else ""
         out[name] = re.sub(r"<!--.*?-->", "", txt, flags=re.S).strip()
-    names = set()
-    for m in re.finditer(r"^\s*-\s*([^:\n]+)", out["glossary.md"], re.M):
-        names.add(m.group(1).strip().lower())
+    names = {re.sub(r"^[-*]\s*", "", line.strip()).split(":", 1)[0].strip().lower()
+             for line in out["glossary.md"].splitlines() if line.strip() and not line.strip().startswith("#")}
+    if folder and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", folder):
+        try:
+            cache = DATA / "campaigns" / folder / "foundry-vocabulary.json"
+            terms = json.loads(cache.read_text(encoding="utf-8"))["names"]
+            extra = [t for t in terms if isinstance(t, str) and t.lower() not in names]
+            if extra:
+                names.update(t.lower() for t in extra)
+                out["glossary.md"] += "\n\nFoundry spelling reference only (not evidence of events): " + json.dumps(extra, ensure_ascii=False)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     return out, names
 
 
@@ -939,6 +946,9 @@ def main():
                     help="write the pack even if some names are unconfirmed (they are then treated as real people)")
     ap.add_argument("--style", choices=["fantasy", "sci-fi"], default="fantasy",
                     help="voice of the story: high fantasy (default), or science fiction, which allows technical language")
+    ap.add_argument("--json", action="store_true",
+                    help="for the bot: end with one JSON line (where the pack went, the writer's prompt, the filled-in "
+                         "template, unconfirmed names) instead of the report for people")
     args = ap.parse_args()
 
     db = db_connect()
@@ -948,7 +958,11 @@ def main():
         for sid, row in resolve_session(a, rows):
             if sid not in {x for x, _ in resolved}:
                 resolved.append((sid, row))
-    camp, glossary_names = read_campaign(campaign_folder_of(recording_folder(resolved[0][0])))
+    campaign = campaign_folder_of(recording_folder(resolved[0][0]))
+    camp, glossary_names = read_campaign(campaign)
+    # The campaign's story template and writing prompt: its own, else the shared ones, else the skill's.
+    template_path = layout.use(campaign)
+    prompt_path, prompt = layout.read_campaign_file("summary-prompt.md", campaign)
     mapped = {}
     if db is not None:
         try:
@@ -1229,6 +1243,7 @@ def main():
         "playerNames": sorted(player_names),
         "offTableNames": sorted(real_names - player_names),
         "style": args.style,
+        "campaignFolder": campaign,
         "gameSystem": sysinfo and {**sysinfo, "name": sysname},
         "spellsUsed": [p["name"] for p in powers if p["kind"] == "spell"],
         "characterRows": char_rows,
@@ -1251,12 +1266,19 @@ def main():
     if stale.exists():
         stale.unlink()
 
-    prompt = (SKILL_DIR / "PROMPT.md").read_text(encoding="utf-8")
     (out / "prompt-full.md").write_text(prompt + "\n\n---\n\n" + "\n".join(pack)
                                         + "\n\n---\n\n# Template: fill this in, keeping every heading in this order\n\n"
                                         + tmpl, encoding="utf-8")
 
     size = (out / "pack.md").stat().st_size
+    if args.json:
+        print(json.dumps({
+            "out": str(out), "pack": str(out / "pack.md"), "story": str(story_path), "seeded": seeded,
+            "lines": str(out / "lines.json"), "packBytes": size, "chunks": len(chunks),
+            "prompt": prompt, "promptPath": str(prompt_path), "template": tmpl, "templatePath": str(template_path),
+            "unconfirmed": [c["name"] for c in cands], "noSheet": no_sheet,
+        }, ensure_ascii=False))
+        return
     print(f"sessions   {numbers}")
     print(f"lines      {len(all_lines)} total, {len(kept)} kept, {len(halluc)} hallucinations dropped, {len(fillers)} fillers dropped")
     for r, c in reasons.most_common():
@@ -1265,10 +1287,11 @@ def main():
     print(f"out        {out}")
     print(f"pack.md    {size // 1024} KB (~{size // 4000}k tokens); {len(chunks)} chunk(s) of ~{args.chunk_minutes} min in chunks/")
     if seeded:
-        print(f"story      summary.story.md started from template.md ({args.style}): fill in every <note>")
+        print(f"story      summary.story.md started from {template_path} ({args.style}): fill in every <note>")
     else:
         print("story      summary.story.md already exists and was left as it is; rename or delete it "
-              "to start a fresh one from template.md")
+              f"to start a fresh one from {template_path}")
+    print(f"prompt     {prompt_path} (the writer's instructions, at the top of prompt-full.md)")
     print(f"actors     {len(pc_details)} party, {len(npc_details)} NPC sheet(s) from {actors_source}")
     if no_sheet:
         print(f"WARN       no class/level from Foundry for {', '.join(no_sheet)}: update the ScribBot module in Foundry "

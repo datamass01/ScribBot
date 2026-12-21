@@ -456,9 +456,9 @@ echo
 echo "Next:"
 if [ "$need_env" = 1 ]; then
   echo "  1. Fill in .env (DISCORD_TOKEN, DISCORD_CLIENT_ID, API_TOKEN, an LLM key),"
-  echo "     or run ./start-console.sh and use its Configuration tab."
+  echo "     or run ./start-console.sh and use its Settings tab."
 else
-  echo "  1. Check .env, or run ./start-console.sh and use its Configuration tab."
+  echo "  1. Check .env, or run ./start-console.sh and use its Settings tab."
 fi
 echo "  2. ./start.sh --register    # first run: registers /scrib with Discord, then starts worker + bot"
 echo "  3. Install the ScribBot Bridge module in Foundry (see README, section 5)."

@@ -58,6 +58,11 @@ class Settings:
     slow_clip_seconds: float = 60.0
     # data/logs/worker-YYYY-MM-DD.log, kept this many days (0 = console only). Shared with the bot.
     log_retention_days: float = 14.0
+    # Exit (code 0, so no supervisor restarts it) after this long with nothing queued or running
+    # while the bot's API doesn't answer (0 = never). The bot starts it again when there's work.
+    idle_exit_minutes: float = 15.0
+    # The bot's API, from API_HOST/API_PORT as the bot reads them; its /health says the bot is up.
+    bot_url: str = "http://127.0.0.1:7420"
 
 
 def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
@@ -83,6 +88,15 @@ def _number(name: str, default: float, minimum: float = 0) -> float:
     if value < minimum:
         raise ValueError(f"{name}={raw!r}: must be at least {minimum:g}")
     return value
+
+
+def _bot_url() -> str:
+    """http://API_HOST:API_PORT/, with a wildcard or blank host reached on loopback (as the bot's config.ts does)."""
+    host = (os.getenv("API_HOST") or "127.0.0.1").strip()
+    if host in ("0.0.0.0", "::", "localhost", ""):
+        host = "127.0.0.1"
+    port = int(_number("API_PORT", 7420, minimum=1))
+    return f"http://{f'[{host}]' if ':' in host else host}:{port}"
 
 
 def load_settings() -> Settings:
@@ -111,4 +125,6 @@ def load_settings() -> Settings:
         reload_after_failures=int(_number("WORKER_RELOAD_AFTER_FAILURES", 5)),
         slow_clip_seconds=_number("WORKER_SLOW_CLIP_SECONDS", 60),
         log_retention_days=_number("LOG_RETENTION_DAYS", 14),
+        idle_exit_minutes=_number("WORKER_IDLE_EXIT_MINUTES", 15),
+        bot_url=_bot_url(),
     )

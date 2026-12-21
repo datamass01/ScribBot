@@ -65,11 +65,11 @@ export interface CampaignRow {
   /** The last roster sync from this world: without a chosen campaign, the most recent one is where new recordings go. */
   last_seen_at: string | null;
   created_at: string;
-  /** The Foundry server ScribBot joins for this campaign (the Campaign tab); null: FOUNDRY_URL / FOUNDRY_USER / FOUNDRY_PASSWORD from .env. */
+  /** The Foundry server ScribBot joins for this campaign (the Campaigns tab); null: FOUNDRY_URL / FOUNDRY_USER / FOUNDRY_PASSWORD from .env. */
   foundry_url: string | null;
   foundry_user: string | null;
   foundry_password: string | null;
-  /** Chosen in the Campaign tab as the campaign being played; the latest choice wins. Null: not chosen. */
+  /** Chosen in the Campaigns tab as the campaign being played; the latest choice wins. Null: not chosen. */
   selected_at: string | null;
 }
 
@@ -170,7 +170,7 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE sessions ADD COLUMN campaign_id INTEGER REFERENCES campaigns(id);
    ALTER TABLE sessions ADD COLUMN dir TEXT;
    ALTER TABLE sessions ADD COLUMN merged_into_id TEXT;`,
-  // 5: the Campaign tab. Each campaign has its own Foundry server login and character mappings, and
+  // 5: the Campaigns tab. Each campaign has its own Foundry server login and character mappings, and
   // one can be chosen as the campaign being played. Existing mappings stay shared by every campaign (0).
   `ALTER TABLE campaigns ADD COLUMN foundry_url TEXT;
    ALTER TABLE campaigns ADD COLUMN foundry_user TEXT;
@@ -428,7 +428,7 @@ export class Store {
     })();
   }
 
-  /** The campaign chosen in the Campaign tab, if any. */
+  /** The campaign chosen in the Campaigns tab, if any. */
   selectedCampaign() {
     return this.db.prepare("SELECT * FROM campaigns WHERE selected_at IS NOT NULL ORDER BY selected_at DESC LIMIT 1").get() as
       | CampaignRow
@@ -445,7 +445,7 @@ export class Store {
   }
 
   /**
-   * Where a new recording goes, the campaign being played: the one chosen in the Campaign tab, else
+   * Where a new recording goes, the campaign being played: the one chosen in the Campaigns tab, else
    * the world Foundry synced from most recently, else the campaign of the newest session, else
    * "_unassigned" (created only when `create` is true).
    */

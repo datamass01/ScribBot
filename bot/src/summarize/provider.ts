@@ -13,10 +13,24 @@ export interface JsonRequest<S extends z.ZodType> {
   maxTokens?: number;
 }
 
+export type ImageExt = "png" | "jpg" | "webp" | "gif";
+
+export interface ImageResult {
+  /** The picture, checked to be a real image file; null when none was made. */
+  image: { data: Buffer; ext: ImageExt } | null;
+  /** The CLI's own one-sentence answer: what it made, or why it couldn't. */
+  reason: string;
+}
+
 export interface LLMProvider {
   readonly name: string;
   readonly model: string;
   generateJson<S extends z.ZodType>(req: JsonRequest<S>): Promise<z.infer<S>>;
+  /**
+   * Only the CLI providers: asks the CLI to make a picture with its own image tool, if it has one.
+   * Resolves with `image: null` and the CLI's reason when it can't; rejects only when the CLI fails to run.
+   */
+  generateImage?(prompt: string): Promise<ImageResult>;
 }
 
 export class LLMError extends Error {}

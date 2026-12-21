@@ -1,4 +1,4 @@
-"""Monitoring: what the old watchdog (monitor/scribmonitor.py) did, now the Console's Monitoring tab.
+"""Monitoring: what the old watchdog (monitor/scribmonitor.py) did, now the Console's System tab.
 
   - status(): the bot's /status when it answers (fetched with API_TOKEN, which never reaches the
     browser), or a stand-in with the same shape built from the worker's /health, the database
@@ -27,6 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .settings import load_catalog
@@ -137,6 +138,7 @@ class Config:
     port: int
     campaign_dir: Path = field(default=REPO_ROOT / "campaign")
     log_dir: Path | None = None  # None: don't keep log files
+    worker_autostart: bool = False  # WORKER_AUTOSTART with a local WORKER_URL: the bot starts the worker on demand
 
     @classmethod
     def load(cls, env_file: Path = REPO_ROOT / ".env", environ: dict[str, str] | None = None) -> "Config":
@@ -177,6 +179,8 @@ class Config:
             chunk_minutes=_number(get("SUMMARY_CHUNK_MINUTES"), 25),
             auto_summarize=_bool(env.get("AUTO_SUMMARIZE"), False),
             delete_audio=_bool(env.get("DELETE_AUDIO_AFTER_TRANSCRIBE"), True),
+            worker_autostart=_bool(env.get("WORKER_AUTOSTART"), True)
+            and (urlparse(get("WORKER_URL", "http://127.0.0.1:7421")).hostname or "") in ("127.0.0.1", "localhost", "::1"),
             retention_days=_number(get("AUDIO_RETENTION_DAYS"), 14),
             port=int(_number(get("CONSOLE_PORT") or get("MONITOR_PORT"), 7422)),
             campaign_dir=_resolve(get("CAMPAIGN_DIR", "./campaign")),
@@ -234,7 +238,7 @@ def campaign_folder_of(folder: Path | str) -> str | None:
 
 
 def notes_file(campaign_dir: Path, name: str, folder: str | None) -> Path:
-    """A campaign's own note (CAMPAIGN_DIR/<folder>/<name>, the Campaign tab), else the shared one; the bot's campaignNoteFile()."""
+    """A campaign's own note (CAMPAIGN_DIR/<folder>/<name>, the Campaigns tab), else the shared one; the bot's campaignNoteFile()."""
     if folder and SAFE_FOLDER.fullmatch(folder):
         own = campaign_dir / folder / name
         if own.exists():
@@ -552,7 +556,10 @@ class Monitor:
             f"The ScribBot bot isn't answering at {cfg.bot_url} ({reason}). Start it with .\\start.ps1. "
             "Showing what the monitor can read on its own; Discord, recording and Foundry details need the bot."
         ]
-        if not worker["reachable"]:
+        if not worker["reachable"] and cfg.worker_autostart:
+            warnings.append("Transcription worker isn't running. The bot starts it when there's work (WORKER_AUTOSTART); "
+                            "to transcribe now without the bot, start it with .\\start-worker.ps1.")
+        elif not worker["reachable"]:
             warnings.append(f"Transcription worker is unreachable at {cfg.worker_url}. Start it with .\\start-worker.ps1.")
         elif worker.get("loadError"):
             warnings.append(f"The worker's speech-to-text model failed to load: {worker['loadError']}")
@@ -607,9 +614,11 @@ class Monitor:
         t0 = time.monotonic()
         try:
             health = self.fetch(f"{url}/health")
-            return {"reachable": True, "latencyMs": round((time.monotonic() - t0) * 1000), "url": url, **health, "error": None}
+            return {"reachable": True, "latencyMs": round((time.monotonic() - t0) * 1000), "url": url,
+                    "autostart": self.cfg.worker_autostart, **health, "error": None}
         except Exception as err:  # noqa: BLE001 - any failure means "unreachable"
-            return {"reachable": False, "latencyMs": None, "url": url, "error": str(getattr(err, "reason", err))}
+            return {"reachable": False, "latencyMs": None, "url": url, "autostart": self.cfg.worker_autostart,
+                    "error": str(getattr(err, "reason", err))}
 
     def disk_status(self) -> dict[str, Any]:
         path = self.cfg.data_dir
@@ -914,7 +923,7 @@ class Monitor:
                 f"growing by {queue['trendPerMin']:g}/min.{eta}")
         if queue["liveFailedRecently"]:
             add("live-failed", "warn", f"{_plural(queue['liveFailedRecently'], 'live clip')} failed to transcribe in the last "
-                f"{_dur(queue['windowSec'])}. They're retried at /scrib stop; the worker's window has the error.")
+                f"{_dur(queue['windowSec'])}. They're retried at /scrib stop; data/logs/worker-*.log has the error.")
 
         for c in conversions:
             if c["phase"] != "failed":

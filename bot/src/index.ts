@@ -96,7 +96,7 @@ await startApi(store, () => commands.currentRecording(), {
   sessions: commands,
   // Exit code 75: start.ps1 starts the bot again at once (the Console's "Restart bot" after a settings change).
   restart: (reason) => void shutdown(reason, RESTART_EXIT_CODE),
-  // The Campaign tab changed the campaign being played or its Foundry server.
+  // The Campaigns tab changed the campaign being played or its Foundry server.
   campaignChanged: () => foundry.retarget(),
 });
 await client.login(token);

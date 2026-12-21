@@ -52,6 +52,11 @@ const EnvSchema = z.object({
   ),
 
   WORKER_URL: z.string().default("http://127.0.0.1:7421"),
+  /** Start a local worker (start-worker.ps1/.sh) when there is work and it isn't running. */
+  WORKER_AUTOSTART: z.preprocess(
+    (v) => (typeof v === "string" ? !/^(false|0|no|off)$/i.test(v.trim()) : v),
+    z.boolean().default(true),
+  ),
 
   LLM_PROVIDER: z
     .enum([
@@ -285,6 +290,8 @@ export const config = {
     announce: env.FOUNDRY_ANNOUNCE,
   },
   workerUrl: env.WORKER_URL.replace(/\/$/, ""),
+  /** Start the worker on demand; only for a worker on this machine (worker-client.ts). */
+  workerAutostart: env.WORKER_AUTOSTART,
   /** The summarizer. Re-read from .env when it changes, so a new provider or model needs no restart. */
   get llm() {
     return summaryConfig().llm;

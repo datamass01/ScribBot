@@ -10,6 +10,7 @@ import { bus } from "../events.js";
 import { composeSession } from "../layout.js";
 import { linksToWrite } from "../links.js";
 import { logsSince } from "../monitor.js";
+import { saveVocabulary } from "../campaign.js";
 import { foundryActorsFile, sessionPaths } from "../paths.js";
 import { findStoryFile, loadStory, storyAsset, storySessionIds } from "../story.js";
 import { announceStory, foundryMayHave, reviewBlocker } from "../review.js";
@@ -54,7 +55,7 @@ export async function startApi(store: Store, getRecording: () => SessionRow | nu
 
   const app = Fastify({ bodyLimit: 25 * 1024 * 1024, logger: false });
   await app.register(cors, {
-    // FOUNDRY_ORIGINS, plus each campaign's own Foundry server (the Campaign tab), read per request.
+    // FOUNDRY_ORIGINS, plus each campaign's own Foundry server (the Campaigns tab), read per request.
     origin: (origin, cb) => cb(null, Boolean(origin) && allowedOrigins(store).has(originOf(origin!) ?? "")),
     methods: ["GET", "POST"],
     allowedHeaders: ["authorization", "content-type"],
@@ -114,12 +115,13 @@ export async function startApi(store: Store, getRecording: () => SessionRow | nu
       discord_id: u.discordId,
     }));
     store.replaceRoster(rows);
-    // Each Foundry world is a campaign; without one chosen in the Campaign tab, the one synced most
+    // Each Foundry world is a campaign; without one chosen in the Campaigns tab, the one synced most
     // recently gets new recordings.
     const campaign = parsed.data.world ? store.touchWorld(parsed.data.world, parsed.data.worldTitle ?? null) : store.defaultCampaign({ create: false });
     store.setMeta("roster_world", parsed.data.world ?? null);
     const actorsJson = JSON.stringify(parsed.data.actors, null, 2);
     writeFileAtomic(foundryActorsFile(), actorsJson);
+    if (campaign && parsed.data.world) saveVocabulary(campaign.folder, parsed.data);
     // The session's own copy: the session named in the sync (start/stop), else the one recording.
     const session = (parsed.data.sessionId ? findSession(parsed.data.sessionId) : null) ?? getRecording();
     if (session) {

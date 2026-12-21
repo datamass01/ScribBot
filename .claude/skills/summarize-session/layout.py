@@ -1,17 +1,59 @@
-"""The fixed layout of a session story, shared by prepare.py (writes each session's template.md)
-and verify.py (checks a story against it).
+"""The layout of a session story, shared by prepare.py (writes each session's summary.story.md)
+and verify.py (checks a story against it), and the campaign's writing files.
 
-The skeleton itself lives in template.md next to this file: its "## " headings, in order, are
-the fixed sections, and the "---" line splits the story side from the table side. Change the
-sections there, and the limits and table columns here. Standard library only.
+The skeleton lives in template.md next to this file: its "## " headings, in order, are the
+sections, and a "---" line splits the story side from the table side. A campaign can replace
+it, the writing prompt (PROMPT.md) and the banner image prompt (IMAGE_PROMPT.md) with its own
+files, edited on the Console's Campaigns tab (CAMPAIGN_FILES below). Call use(<campaign folder>)
+before reading SECTIONS or calling template(). Limits and table columns are here. Standard
+library only.
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
-TEMPLATE_PATH = Path(__file__).with_name("template.md")
-TEMPLATE = TEMPLATE_PATH.read_text(encoding="utf-8")
+SKILL_DIR = Path(__file__).resolve().parent
+REPO = SKILL_DIR.parents[2]
+
+# A campaign's own writing files (CAMPAIGN_DIR/<campaign folder>/<name>), else the shared
+# CAMPAIGN_DIR/<name>, else the skill's default. The Console's Campaigns tab uses the same rule.
+CAMPAIGN_FILES = {
+    "summary-prompt.md": SKILL_DIR / "PROMPT.md",
+    "summary-template.md": SKILL_DIR / "template.md",
+    "image-prompt.md": SKILL_DIR / "IMAGE_PROMPT.md",
+}
+SAFE_FOLDER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+TEMPLATE_PLACEHOLDERS = {"BYLINE", "SUMMARY_MAX_CHARS", "CHARACTER_TABLE", "DEEDS"}
+IMAGE_PLACEHOLDERS = {"TITLE", "SUMMARY", "CHARACTERS"}
+
+
+def campaign_dir() -> Path:
+    """CAMPAIGN_DIR as the bot reads it (relative paths start at the repo root); default campaign/."""
+    return (REPO / os.environ["CAMPAIGN_DIR"]).resolve() if os.environ.get("CAMPAIGN_DIR") else REPO / "campaign"
+
+
+def campaign_folder_of(folder: Path | str) -> str | None:
+    """The campaign folder of a session, recording or story folder (data/campaigns/<folder>/sessions/...)."""
+    m = re.search(r"(?:^|[\\/])campaigns[\\/]([^\\/]+)[\\/]sessions(?:[\\/]|$)", str(folder))
+    return m.group(1) if m else None
+
+
+def campaign_file(name: str, folder: str | None = None) -> Path:
+    """Where a campaign's writing file comes from: its own, the shared one, or the skill's default."""
+    base = campaign_dir()
+    if folder and SAFE_FOLDER.fullmatch(folder) and (base / folder / name).exists():
+        return base / folder / name
+    if (base / name).exists():
+        return base / name
+    return CAMPAIGN_FILES[name]
+
+
+def read_campaign_file(name: str, folder: str | None = None) -> tuple[Path, str]:
+    """(path, text) of a writing file, with <!-- comments --> (notes to the editor) removed."""
+    path = campaign_file(name, folder)
+    return path, re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S).strip() + "\n"
 
 
 def _headings(text: str) -> list[str]:
@@ -19,15 +61,48 @@ def _headings(text: str) -> list[str]:
 
 
 def _sections(text: str) -> tuple[list[str], list[str]]:
+    """(story side, table side). With no "---" line, every section is on the story side."""
     rule = re.search(r"^---\s*$", text, re.M)
     if not rule:
-        raise SystemExit(f"{TEMPLATE_PATH}: needs a '---' line between the story and the table sections")
+        return _headings(text), []
     return _headings(text[:rule.start()]), _headings(text[rule.end():])
 
 
-# Story side: told inside the fiction. Table side: out of character, after the --- rule.
-STORY_SECTIONS, TABLE_SECTIONS = _sections(TEMPLATE)
-SECTIONS = STORY_SECTIONS + TABLE_SECTIONS
+def template_problems(text: str) -> list[str]:
+    """Why a story template can't be used, or []. The Console checks a template with this before saving it."""
+    problems = []
+    found = _headings(text)
+    if not found:
+        problems.append('needs at least one "## " section heading')
+    dupes = sorted({h for h in found if [x.lower() for x in found].count(h.lower()) > 1})
+    if dupes:
+        problems.append("each section heading may appear only once: " + ", ".join(dupes))
+    unknown = sorted(set(re.findall(r"\{\{([A-Z_]+)\}\}", text)) - TEMPLATE_PLACEHOLDERS)
+    if unknown:
+        problems.append("unknown placeholder(s) " + ", ".join("{{%s}}" % u for u in unknown)
+                        + "; the template may use " + ", ".join("{{%s}}" % p for p in sorted(TEMPLATE_PLACEHOLDERS)))
+    # verify.py checks these two tables by their columns.
+    for name, cols in (("NPCs in Session", NPC_COLUMNS), ("Characters in Session", None)):
+        if name.lower() not in {h.lower() for h in found}:
+            continue
+        if cols and "| " + " | ".join(cols) + " |" not in text:
+            problems.append(f'the "{name}" section needs a table with columns {" | ".join(cols)}')
+        if cols is None and "{{CHARACTER_TABLE}}" not in text:
+            problems.append(f'the "{name}" section needs {{{{CHARACTER_TABLE}}}} (the roster from Foundry)')
+    return problems
+
+
+def image_prompt_problems(text: str) -> list[str]:
+    """Why an image prompt can't be used, or []."""
+    problems = []
+    if not re.sub(r"<!--.*?-->", "", text, flags=re.S).strip():
+        problems.append("is empty")
+    unknown = sorted(set(re.findall(r"\{\{([A-Z_]+)\}\}", text)) - IMAGE_PLACEHOLDERS)
+    if unknown:
+        problems.append("unknown placeholder(s) " + ", ".join("{{%s}}" % u for u in unknown)
+                        + "; the image prompt may use " + ", ".join("{{%s}}" % p for p in sorted(IMAGE_PLACEHOLDERS)))
+    return problems
+
 
 # Story-side sections where a player's name is expected (the roster says who plays whom).
 PLAYER_NAMES_ALLOWED = {"Characters in Session"}
@@ -53,9 +128,31 @@ GENERIC_NAME_WORDS = {
     "demon", "devil", "golem", "duergar", "dwarf", "elf", "human", "cave", "frost", "earth",
 }
 
-# The NPC table in template.md must use the columns verify.py checks.
-if "| " + " | ".join(NPC_COLUMNS) + " |" not in TEMPLATE:
-    raise SystemExit(f"{TEMPLATE_PATH}: the NPCs in Session table must have columns {' | '.join(NPC_COLUMNS)}")
+TEMPLATE_PATH: Path
+TEMPLATE = ""
+STORY_SECTIONS: list[str] = []
+TABLE_SECTIONS: list[str] = []
+SECTIONS: list[str] = []
+
+
+def use(folder: str | None = None) -> Path:
+    """Load the story template a campaign uses (see campaign_file); returns its path."""
+    global TEMPLATE_PATH, TEMPLATE, STORY_SECTIONS, TABLE_SECTIONS, SECTIONS
+    path = campaign_file("summary-template.md", folder)
+    text = re.sub(r"<!--.*?-->\n?", "", path.read_text(encoding="utf-8"), flags=re.S)   # notes to the editor
+    problems = template_problems(text)
+    if problems:
+        raise SystemExit(f"{path}: " + "; ".join(problems))
+    TEMPLATE_PATH, TEMPLATE = path, text
+    STORY_SECTIONS, TABLE_SECTIONS = _sections(text)
+    SECTIONS = STORY_SECTIONS + TABLE_SECTIONS
+    return path
+
+
+def has_section(name: str) -> bool:
+    """Whether the template in use has this section (verify.py checks a section only if it does)."""
+    return name.lower() in {s.lower() for s in SECTIONS}
+
 
 # Words that read as engineering or software rather than storytelling. Allowed when the
 # campaign is science fiction (prepare.py --style sci-fi).
@@ -134,3 +231,22 @@ def headings(story: str) -> list[str]:
 def section(story: str, name: str) -> str:
     m = re.search(rf"^##\s+{re.escape(name)}\s*$(.*?)(?=^##\s|^---\s*$|\Z)", story, re.M | re.S | re.I)
     return m.group(1) if m else ""
+
+
+def image_prompt(story: str, characters: list[str], folder: str | None = None) -> tuple[Path, str]:
+    """The campaign's banner image prompt (image-prompt.md) filled in from a finished story:
+    {{TITLE}} (its "# " line), {{SUMMARY}} (High level summary, else the start of The story or the first section)
+    and {{CHARACTERS}} (e.g. "Sparrow, a half-elf Rogue 5"). Returns (source file, prompt)."""
+    path, text = read_campaign_file("image-prompt.md", folder)
+    problems = image_prompt_problems(text)
+    if problems:
+        raise SystemExit(f"{path}: " + "; ".join(problems))
+    title = (re.search(r"^#\s+(.+?)\s*$", story, re.M) or [None, "Untitled"])[1]
+    first = _headings(story)[:1]
+    summary = (section(story, "High level summary").strip() or section(story, "The story").strip()
+               or (section(story, first[0]).strip() if first else ""))[:SUMMARY_MAX_CHARS]
+    summary = re.sub(r"\s+", " ", re.sub(r"<!--.*?-->|\[L\d{4}\]", "", summary, flags=re.S)).strip()
+    fill = {"{{TITLE}}": title, "{{SUMMARY}}": summary, "{{CHARACTERS}}": "; ".join(characters) or "the adventuring party"}
+    for token, value in fill.items():
+        text = text.replace(token, value)
+    return path, text

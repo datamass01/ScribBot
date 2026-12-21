@@ -1,5 +1,7 @@
-// Review before Foundry: a session's summary or story as Foundry's journal will show it, built with
-// the Foundry module's own journal.js, beside an editor. Corrections are saved to the bot; the LLM
+// Review before Foundry: a session's summary as Foundry's journal will show it, built with
+// the Foundry module's own journal.js, beside an editor. The summary shown is the
+// summarize-session skill's write-up (the bot calls it the story); the bot's older structured
+// summary isn't offered, though its editor below is kept for now. Corrections are saved to the bot; the LLM
 // can be asked to revise the summary with feedback; approving sends it to Foundry. Everything goes
 // through the bot's /admin review routes (bot/src/api/admin.ts), which check what was approved.
 import { buildJournalPages, buildStoryPages } from "/static/foundry/journal.js";
@@ -59,25 +61,36 @@ let state = null;
  * `onClose(changed)` is called when it's closed.
  */
 export async function openReview(el, sessionId, kind, { onClose, onDiscord } = {}) {
-  state = { el, sessionId, kind, onClose, onDiscord, data: null, draft: null, dirty: false, page: 0, poll: null, saving: false };
+  if (state?.sessionId === sessionId && state.el === el) { el.hidden = false; return; } // already open (a reload of the route)
+  state = { el, sessionId, kind, onClose, onDiscord, data: null, draft: null, dirty: false, page: 0, poll: null, saving: false, images: {}, mode: "edit" };
   el.hidden = false;
   el.innerHTML = `<div class="muted">Loading…</div>`;
   el.onclick = onClick;
   el.oninput = onInput;
   el.onchange = onInput;
+  window.scrollTo(0, 0);
   await load();
-  el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-export function closeReview(changed = false) {
+/**
+ * Closes the review. `silent`: the page is already going elsewhere (the route changed), so
+ * `onClose` isn't called to navigate again.
+ */
+export function closeReview(changed = false, { silent = false } = {}) {
   if (!state) return;
   clearTimeout(state.poll);
   const { el, onClose } = state;
   state = null;
   el.hidden = true;
   el.innerHTML = "";
-  onClose?.(changed);
+  if (!silent) onClose?.(changed);
 }
+
+/** Unsaved edits in the review (leaving asks first; closing the browser tab warns). */
+export const reviewDirty = () => Boolean(state?.dirty);
+window.addEventListener("beforeunload", (e) => {
+  if (state?.dirty) e.preventDefault();
+});
 
 /** Leaving with unsaved edits asks first. */
 export async function confirmLeave() {
@@ -91,12 +104,13 @@ async function load({ keepDraft = false } = {}) {
   try {
     data = await api("GET", `/api/admin/sessions/${encodeURIComponent(s.sessionId)}/review`);
   } catch (err) {
-    s.el.innerHTML = `<div class="notice err">${esc(err.message)}</div><div class="row"><button data-r="close">Back to sessions</button></div>`;
+    s.el.innerHTML = `<div class="notice err">${esc(err.message)}</div><div class="row"><button data-r="close">← Back to the session</button></div>`;
     return;
   }
   if (state !== s) return;
   s.data = data;
-  if (!data[s.kind]) s.kind = data.summary ? "summary" : "story";
+  s.images = {}; // the story may have a new banner since
+  s.kind = "story";
   if (!keepDraft || !s.dirty) {
     s.draft = s.kind === "summary" ? clone(data.summary?.file.summary ?? null) : data.story?.file.markdown ?? "";
     s.dirty = false;
@@ -113,18 +127,20 @@ function render() {
   const d = s.data;
   const item = d[s.kind];
   const number = d.session.number;
-  const tabs = ["summary", "story"].filter((k) => d[k]).map((k) =>
-    `<button data-r="kind" data-kind="${k}" aria-pressed="${k === s.kind}">${k === "summary" ? "Summary" : "Story"} ${stateBadge(d[k])}</button>`).join("");
+  const tabs = d.story ? `<button data-r="kind" data-kind="story" aria-pressed="true">Summary ${stateBadge(d.story)}</button>` : "";
   s.el.innerHTML = `
     <div class="card-head">
-      <button data-r="close" aria-label="Back to sessions">← Sessions</button>
+      <button data-r="close">← Session ${number}</button>
       <h2>Review session ${number}${d.session.title ? ` · ${esc(d.session.title)}` : ""}</h2>
       <span class="spacer"></span>
-      <div class="seg" role="group" aria-label="What to review">${tabs}</div>
+      <div class="seg review-mode" role="group" aria-label="Show">
+        <button data-r="mode" data-mode="edit" aria-pressed="${s.mode === "edit"}">Edit</button>
+        <button data-r="mode" data-mode="preview" aria-pressed="${s.mode === "preview"}">Preview</button></div>
+      <div class="seg" role="group" aria-label="What to review" hidden>${tabs}</div>
     </div>
     ${!item ? `<div class="notice warn">Session ${number} has nothing to review yet.</div>` : `
     ${banner(d, item)}
-    <div class="review-grid">
+    <div class="review-grid mode-${s.mode}">
       <div class="review-edit">
         <div class="review-pane-head"><h3>Edit</h3><span class="spacer"></span><span class="muted small" id="r-dirty"></span></div>
         <div id="r-editor">${s.kind === "summary" ? summaryEditor() : storyEditor()}</div>
@@ -148,15 +164,19 @@ function stateBadge(item) {
   return `<span class="warn-text small">●</span>`;
 }
 
+function postedSinceApproval(data, kind) {
+  const sent = data.session[`${kind}SentAt`];
+  return Boolean(sent && (!data.required || (data[kind].approved && sent >= data[kind].approvedAt)));
+}
+
 function banner(d, item) {
   const what = state.kind;
   const out = [];
-  if (d.busy) out.push(`<div class="notice info">The LLM is revising this summary. This page reloads it when it's done.</div>`);
+  if (d.busy) out.push(`<div class="notice info">ScribBot is revising this summary. The new version will appear here automatically.</div>`);
   else if (d.session.error && /^Revising/.test(d.session.error)) out.push(`<div class="notice err">${esc(d.session.error)}</div>`);
-  if (!d.required) out.push(`<div class="notice">Review isn't required (<code>REVIEW_BEFORE_FOUNDRY=false</code>): ${what === "summary" ? "new summaries go to Foundry as soon as they're written" : "stories go to Foundry when someone posts them"}. You can still edit here and post.</div>`);
-  else if (item.approved) out.push(`<div class="notice ok">Approved ${esc(when(item.approvedAt))}. Foundry may import this version.</div>`);
-  else if (item.changedSinceApproval) out.push(`<div class="notice warn">Changed since it was approved: Foundry won't get it until it's approved again.</div>`);
-  else out.push(`<div class="notice warn">Waiting for review: Foundry won't get this ${what} until it's approved.</div>`);
+  if (!d.required) out.push(`<div class="notice">Approval is optional. Choose Post to Foundry when you're ready to share.</div>`);
+  else if (item.approved) out.push(`<div class="notice ok">Approved ${esc(when(item.approvedAt))}. ${postedSinceApproval(d, what) ? "See the session page for delivery status." : "Choose Post to Foundry to send this version."}</div>`);
+  else out.push(`<div class="notice warn">${item.changedSinceApproval ? "This summary changed after approval. " : ""}<strong>Approve only</strong> saves your approval without sending. <strong>Approve and post to Foundry</strong> also sends the summary now.</div>`);
   if (what === "story" && item.file.problem) out.push(`<div class="notice err">${esc(item.file.problem)}</div>`);
   return out.join("");
 }
@@ -208,7 +228,7 @@ function quoteTag(q) {
 }
 
 function storyEditor() {
-  return `<p class="muted small" style="margin-top:0">The story write-up (<code>story/summary.story.md</code>) from the summarize-session skill. Each <code>## </code> heading becomes a journal page.</p>
+  return `<p class="muted small" style="margin-top:0">Start a heading with <code>## </code> to create a journal page.</p>
     <textarea class="story-md" data-path="markdown" data-type="story" spellcheck="true">${esc(state.draft)}</textarea>`;
 }
 
@@ -219,13 +239,13 @@ function reviseBox(item) {
         `<li><span class="muted">${esc(when(r.at))} · ${esc(r.model)}:</span> ${esc(r.feedback)}</li>`).join("")}</ul></details>` : "";
   const busy = state.data.busy;
   return `<section class="review-revise">
-    <h3>Ask the LLM for corrections</h3>
+    <h3>Request changes</h3>
     <p class="muted small">Say what's wrong, as you would to a person: “The innkeeper is Brannoc, not Brandon”, “Elara cast the sleep spell, not Thorin”,
-      “Leave out the scene about snacks”. The LLM rewrites the summary from its notes and the current text, your edits included, and changes only what you asked.
-      Earlier requests are sent along so they aren't undone. The new version needs approving.</p>
+      “Leave out the scene about snacks”. ScribBot rewrites the summary from its notes and the current text, your edits included, and changes only what you asked.
+      Earlier requests are sent along so they aren't undone. Review the new version before posting.</p>
     <textarea id="r-feedback" class="prose" rows="3" maxlength="4000" placeholder="What should be corrected?" ${busy ? "disabled" : ""}></textarea>
-    <div class="row"><button data-r="revise" ${busy ? "disabled" : ""}>${busy ? "Revising…" : "Ask the LLM to revise"}</button>
-      <span class="muted small">Uses the LLM set under Configuration → Summaries. Takes about as long as summarizing.</span></div>
+    <div class="row"><button data-r="revise" ${busy ? "disabled" : ""}>${busy ? "Revising…" : "Revise summary"}</button>
+      <span class="muted small">Uses your AI service in Settings → Summaries. This may take a few minutes.</span></div>
     ${history}
   </section>`;
 }
@@ -245,13 +265,28 @@ function previewPages() {
     };
   }
   const story = d.story.file;
-  const title = s.draft.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? "Session story";
+  const title = s.draft.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? "Session summary";
   const assets = [...s.draft.matchAll(/!\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?\s*\)/g)].map((m) => m[1]);
+  fetchImages(assets);
+  const real = Object.fromEntries(assets.filter((n) => s.images[n]).map((n) => [n, s.images[n]]));
+  const missing = assets.filter((n) => !s.images[n]);
   return {
     name: title,
-    pages: buildStoryPages({ ...story, markdown: s.draft }, d.actors, placeholderImages(assets)),
-    note: story.assets?.length ? "Images are copied into Foundry's files on import; here they're shown as placeholders." : "",
+    pages: buildStoryPages({ ...story, markdown: s.draft }, d.actors, { ...placeholderImages(missing), ...real }),
+    note: missing.length ? "A picture that isn't saved next to the story yet is shown as a placeholder." : "",
   };
+}
+
+/** Loads each picture the story shows from the bot once (null: not there), then draws the preview again. */
+function fetchImages(names) {
+  const s = state;
+  for (const name of names) {
+    if (name in s.images) continue;
+    s.images[name] = null;
+    api("GET", `/api/admin/sessions/${encodeURIComponent(s.sessionId)}/story/assets/${encodeURIComponent(name)}`)
+      .then((r) => { if (state === s && r?.dataUrl) { s.images[name] = r.dataUrl; renderPreview(); } })
+      .catch(() => {});
+  }
 }
 
 function renderPreview() {
@@ -285,14 +320,15 @@ function renderActions() {
   if (!box) return;
   const item = s.data[s.kind];
   const busy = s.data.busy;
-  const why = busy ? "Wait for the revision to finish." : s.dirty ? "Save your changes first, so you approve what you see." : "";
-  const approveLabel = item.approved ? "Post to Foundry again" : "Approve and post to Foundry";
+  const why = busy ? "Wait for the revision to finish." : s.dirty ? "Save your changes before approving or posting." : "";
+  const approveLabel = s.data.required && !item.approved ? "Approve and post to Foundry"
+    : postedSinceApproval(s.data, s.kind) ? "Post to Foundry again" : "Post to Foundry";
   box.innerHTML = `
     <button data-r="save" ${!s.dirty || busy ? "disabled" : ""}>Save changes</button>
     <button data-r="discard" ${!s.dirty ? "disabled" : ""}>Discard changes</button>
-    <button data-r="discord" ${s.dirty ? "disabled" : ""} title="${s.dirty ? "Save your changes first." : "Post this to a Discord text channel through the bot"}">Post to Discord…</button>
+    <button data-r="discord" ${s.dirty ? "disabled" : ""} title="${s.dirty ? "Save your changes first." : "Post this to a Discord channel through the bot. Never automatic."}">Post to Discord…</button>
     <span class="spacer"></span>
-    ${item.approved || !s.data.required ? "" : `<button data-r="approve-only" ${why ? "disabled" : ""} title="${esc(why || "Approve without sending it now; post it later from the session's menu.")}">Approve only</button>`}
+    ${item.approved || !s.data.required ? "" : `<button data-r="approve-only" ${why ? "disabled" : ""} title="${esc(why || "Approve without sending it now; post it later from the session's page.")}">Approve only</button>`}
     <button class="primary" data-r="approve" ${why ? "disabled" : ""} title="${esc(why)}">${approveLabel}</button>`;
   const dirty = s.el.querySelector("#r-dirty");
   if (dirty) dirty.textContent = s.dirty ? "Unsaved changes" : "";
@@ -360,6 +396,17 @@ async function onClick(e) {
     case "page":
       s.page = Number(btn.dataset.i);
       return renderPreview();
+    case "mode": {
+      // Narrow screens show one pane at a time. Only a class changes, so the draft, the cursor and
+      // the scroll position in the editor stay as they were.
+      s.mode = btn.dataset.mode;
+      const grid = s.el.querySelector(".review-grid");
+      grid?.classList.remove("mode-edit", "mode-preview");
+      grid?.classList.add(`mode-${s.mode}`);
+      for (const b of s.el.querySelectorAll("[data-r=mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === s.mode));
+      if (s.mode === "preview") renderPreview();
+      return;
+    }
     case "add": {
       const sec = SECTIONS.find((x) => x.key === btn.dataset.key);
       s.draft[sec.key].push(sec.blank());
@@ -412,9 +459,9 @@ async function approve(post) {
   const r = await attempt(() => api("POST", `/api/admin/sessions/${encodeURIComponent(s.sessionId)}/${s.kind}/approve`, { hash: item.hash, post }));
   if (state !== s) return;
   if (!r) return load(); // changed meanwhile (the message says so): show what's there now
-  if (!post) toast(`Approved. Post it from the session's menu when you're ready.`, "ok");
-  else if (r.foundryConnected) toast(`Approved and sent “${r.title}” to Foundry. The Foundry column shows ✓ once Foundry confirms the journal entry.`, "ok");
-  else toast(`Approved “${r.title}”. No Foundry client is connected right now; the headless client (if on) joins to import it, or import it from Foundry's journal sidebar.`, "ok");
+  if (!post) toast(`Approved without sending. Choose Post to Foundry on the session page when ready.`, "ok");
+  else if (r.foundryConnected) toast(`Sent “${r.title}” to Foundry. The session's page shows when Foundry confirms the journal entry.`, "ok");
+  else toast(`Waiting for Foundry to confirm “${r.title}”. Open the world as GM to check the journal.`, "ok");
   closeReview(true);
 }
 
@@ -426,7 +473,67 @@ async function revise() {
   // The LLM starts from the saved summary: save edits first, so they're part of it.
   if (s.dirty && !(await save())) return;
   const r = await attempt(() => api("POST", `/api/admin/sessions/${encodeURIComponent(s.sessionId)}/summary/revise`, { feedback }),
-    "Asked the LLM to revise it. This page reloads the new version when it's ready.");
+    "Revision started. The new version will appear here automatically.");
   if (!r || state !== s) return;
   await load();
+}
+
+// ---------- reading: the summary as Foundry shows it, without the editor (the session's page)
+
+/**
+ * Shows the session's summary in `el` as Foundry's journal will, read-only, with its pages. Resolves
+ * false when there's no summary to show.
+ */
+export async function renderReader(el, sessionId) {
+  let d;
+  try {
+    d = await api("GET", `/api/admin/sessions/${encodeURIComponent(sessionId)}/review`);
+  } catch (err) {
+    el.innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+    return false;
+  }
+  if (!d.story) {
+    el.innerHTML = `<p class="muted">No summary yet.</p>`;
+    return false;
+  }
+  const story = d.story.file;
+  const images = {};
+  let page = 0;
+  const draw = () => {
+    const assets = [...story.markdown.matchAll(/!\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?\s*\)/g)].map((m) => m[1]);
+    const missing = assets.filter((n) => !images[n]);
+    let pages;
+    try {
+      pages = buildStoryPages(story, d.actors, { ...placeholderImages(missing), ...images });
+    } catch (err) {
+      el.innerHTML = `<div class="notice err">The summary couldn't be shown: ${esc(err.message)}</div>`;
+      return;
+    }
+    page = Math.min(page, Math.max(pages.length - 1, 0));
+    const p = pages[page];
+    const title = story.markdown.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? "Session summary";
+    el.innerHTML = `<div class="fvtt-journal reader">
+        <div class="fvtt-titlebar"><span>📖</span><span class="fvtt-title">${esc(title)}</span></div>
+        <div class="fvtt-body">
+          <nav class="fvtt-toc" aria-label="Summary pages">${pages.map((x, i) =>
+            `<button data-page="${i}" aria-current="${i === page}"><span class="n">${i + 1}</span>${esc(x.name)}</button>`).join("")}</nav>
+          <article class="fvtt-page" tabindex="0">${p ? `<h1 class="fvtt-page-title">${esc(p.name)}</h1>${contentLinks(p.text.content)}` : `<p class="muted">Empty.</p>`}</article>
+        </div></div>`;
+    for (const name of missing) {
+      if (name in images) continue;
+      images[name] = null;
+      api("GET", `/api/admin/sessions/${encodeURIComponent(sessionId)}/story/assets/${encodeURIComponent(name)}`)
+        .then((r) => { if (r?.dataUrl) { images[name] = r.dataUrl; draw(); } })
+        .catch(() => {});
+    }
+  };
+  el.onclick = (e) => {
+    const b = e.target.closest("[data-page]");
+    if (!b) return;
+    page = Number(b.dataset.page);
+    draw();
+    el.querySelector(`[data-page="${page}"]`)?.focus();
+  };
+  draw();
+  return true;
 }

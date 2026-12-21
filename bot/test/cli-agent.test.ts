@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { CliAgentProvider, childEnv, findCli, npmShimTarget, resolveCli, type CliAgentKind } from "../src/summarize/cli-agent.js";
+import { CliAgentProvider, childEnv, findCli, imageType, npmShimTarget, resolveCli, type CliAgentKind } from "../src/summarize/cli-agent.js";
 
 // A stand-in for `codex` and `agy`: records how it was called, then answers like the real CLI.
 // It reads where to log and how to answer from fake-config.json beside it, since it gets none of our
@@ -25,7 +25,15 @@ const schemaArg = args[args.indexOf(args.includes("exec") ? "--output-schema" : 
 const schema = JSON.parse(isClaude || isGrok ? schemaArg : readFileSync(schemaArg, "utf8"));
 const prompt = isGrok ? readFileSync(args[1], "utf8") : stdin;
 writeFileSync(log, JSON.stringify({ args, stdin, prompt, schema, cwd: process.cwd(), env: process.env }));
-const answer = reply === "bad" ? { answer: 42 } : { answer: "hello" };
+// A picture request (its schema has "made"): "image" saves a PNG in the working folder, "cannot" says
+// it has no image tool, "liar" claims one without saving it.
+const imageReq = Boolean(schema.properties && "made" in schema.properties);
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+if (imageReq && reply === "image") writeFileSync("banner.png", PNG);
+const answer = !imageReq ? (reply === "bad" ? { answer: 42 } : { answer: "hello" })
+  : reply === "image" ? { made: true, file: "banner.png", reason: "Painted the scene." }
+  : reply === "liar" ? { made: true, file: "../../secret.png", reason: "Done." }
+  : { made: false, file: "", reason: "I can't generate images." };
 if (isGrok) {
   if (reply === "fail") {
     console.log(JSON.stringify({ type: "error", message: "Couldn't set model 'x': unknown model id" }));
@@ -74,6 +82,51 @@ async function call(kind: CliAgentKind, reply = "ok", model?: string, command?: 
     };
   return { provider, run: () => provider.generateJson(request), read };
 }
+
+describe("CliAgentProvider: pictures", () => {
+  it("runs codex with its image tool, writing only in its own temp folder, and reads the picture back", async () => {
+    const { provider, read } = await call("codex", "image");
+    const r = await provider.generateImage("A wide banner of a bridge.");
+    expect(r.reason).toBe("Painted the scene.");
+    expect(r.image?.ext).toBe("png");
+    const { args, stdin, cwd } = read();
+    expect(args).toEqual(expect.arrayContaining(["--sandbox", "workspace-write", "--enable", "image_generation", "--ephemeral"]));
+    expect(args).not.toContain("read-only");
+    expect(path.basename(cwd)).toMatch(/^scribbot-codex-image-/);
+    expect(stdin).toContain(path.join(cwd, "banner.png"));
+    expect(stdin).toContain("A wide banner of a bridge.");
+    expect(stdin).toMatch(/no drawing with code/);
+  });
+
+  it("passes on the CLI's answer when it can't make one", async () => {
+    const { provider, read } = await call("claude-code", "cannot");
+    expect(await provider.generateImage("A banner.")).toEqual({ image: null, reason: "I can't generate images." });
+    expect(read().args).toEqual(expect.arrayContaining(["--tools", ""])); // Claude Code stays without tools
+  });
+
+  it("never reads a file outside its folder, and says when a claimed picture isn't there", async () => {
+    const { provider } = await call("codex", "liar");
+    const r = await provider.generateImage("A banner.");
+    expect(r.image).toBeNull();
+    expect(r.reason).toMatch(/said it made the picture, but saved no image file/);
+  });
+
+  it("lets grok use its own tools for a picture, with edits accepted", async () => {
+    const { provider, read } = await call("grok-cli", "cannot");
+    await provider.generateImage("A banner.");
+    const { args } = read();
+    expect(args).not.toContain("--tools=");
+    expect(args).toEqual(expect.arrayContaining(["--permission-mode", "acceptEdits", "--disable-web-search"]));
+  });
+
+  it("knows an image from its first bytes", () => {
+    expect(imageType(Buffer.from("89504e470d0a1a0a00", "hex"))).toBe("png");
+    expect(imageType(Buffer.from("ffd8ffe000", "hex"))).toBe("jpg");
+    expect(imageType(Buffer.from("RIFF0000WEBPVP8 ", "latin1"))).toBe("webp");
+    expect(imageType(Buffer.from("GIF89a", "latin1"))).toBe("gif");
+    expect(imageType(Buffer.from("<svg></svg>", "latin1"))).toBeNull();
+  });
+});
 
 describe("CliAgentProvider: codex", () => {
   it("runs codex exec read-only with the schema and the prompt on stdin", async () => {

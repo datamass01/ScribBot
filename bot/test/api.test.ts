@@ -83,6 +83,8 @@ describe("Foundry API", () => {
     const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "foundry-actors.json"), "utf8"));
     expect(saved[0]).toMatchObject({ name: "Thorin", classes: [{ name: "Fighter", level: 3 }, { name: "Rogue", level: 2 }], level: 5 });
     expect(saved[1]).toMatchObject({ name: "Grubnak", classes: [], level: null, race: null, hpMax: null });
+    const cache = path.join(dataDir, "campaigns", store.campaignByWorld("w")!.folder, "foundry-vocabulary.json");
+    expect(JSON.parse(fs.readFileSync(cache, "utf8"))).toMatchObject({ extended: false, groups: { actors: ["Thorin", "Grubnak"] } });
   });
 
   it("asks Foundry to correct a stale Discord ID flag after a roster sync (05 C11)", async () => {

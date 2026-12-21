@@ -9,23 +9,24 @@
 <link rel="stylesheet" href="/static/foundry/scribbot.css">
 </head>
 <body>
+<a class="skip-link" id="skip-link" href="#sessions">Skip to content</a>
 <header>
-  <h1>ScribBot Console</h1>
-  <nav class="tabs" role="tablist">
-    <a href="#sessions" role="tab" data-tab="sessions">Sessions</a>
-    <a href="#campaign" role="tab" data-tab="campaign">Campaign</a>
-    <a href="#monitoring" role="tab" data-tab="monitoring">Monitoring <span class="badge" id="alert-count" hidden></span></a>
-    <a href="#configuration" role="tab" data-tab="configuration">Configuration <span class="badge" id="config-badge" hidden></span></a>
+  <a class="brand" href="#sessions">ScribBot</a>
+  <nav class="tabs" aria-label="Console">
+    <a href="#sessions" data-tab="sessions" data-title="Sessions">Sessions</a>
+    <a href="#campaigns" data-tab="campaign" data-title="Campaigns">Campaigns</a>
+    <span class="nav-gap" aria-hidden="true"></span>
+    <a href="#system" data-tab="monitoring" data-title="System">System <span class="badge" id="alert-count" hidden></span></a>
+    <a href="#settings" data-tab="configuration" data-title="Settings">Settings <span class="badge" id="config-badge" hidden></span></a>
   </nav>
-  <span class="spacer"></span>
-  <div class="health" id="health" aria-live="polite"></div>
+  <div class="health"><span id="live-link"></span><span id="health"></span></div>
 </header>
 
-<main>
-  <section id="tab-sessions" role="tabpanel" hidden></section>
-  <section id="tab-campaign" role="tabpanel" hidden></section>
-  <section id="tab-monitoring" role="tabpanel" hidden></section>
-  <section id="tab-configuration" role="tabpanel" hidden></section>
+<main id="main" tabindex="-1">
+  <section id="tab-sessions" hidden></section>
+  <section id="tab-campaign" hidden></section>
+  <section id="tab-monitoring" hidden></section>
+  <section id="tab-configuration" hidden></section>
 </main>
 
 <dialog id="dialog"></dialog>

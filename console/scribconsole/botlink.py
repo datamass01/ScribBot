@@ -1,6 +1,6 @@
 """Calls from the Console to the bot's /admin API and the worker, with API_TOKEN kept server-side.
 
-After the Configuration tab changes API_TOKEN, API_HOST or API_PORT, the running bot keeps the old
+After the Settings tab changes API_TOKEN, API_HOST or API_PORT, the running bot keeps the old
 ones until it restarts. So the link remembers every (URL, token) pair it has been given and uses the
 first that works, newest first; the Console never locks itself out of a bot that hasn't restarted.
 """
