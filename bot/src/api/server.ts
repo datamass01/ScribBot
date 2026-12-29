@@ -3,6 +3,7 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
+import { publishActors, saveAvatar, sessionActors, wantedAvatars } from "../avatars.js";
 import { config } from "../config.js";
 import { writeFileAtomic } from "../fsutil.js";
 import { ALL_CAMPAIGNS, UNASSIGNED_FOLDER, type RosterRow, type SessionRow, type Store } from "../db.js";
@@ -14,7 +15,7 @@ import { saveVocabulary } from "../campaign.js";
 import { foundryActorsFile, sessionPaths } from "../paths.js";
 import { findStoryFile, loadStory, storyAsset, storySessionIds } from "../story.js";
 import { announceStory, foundryMayHave, reviewBlocker } from "../review.js";
-import { ChatLogSchema, JournalAckSchema, RosterPayloadSchema } from "../types.js";
+import { AvatarUploadSchema, ChatLogSchema, JournalAckSchema, RosterPayloadSchema } from "../types.js";
 import { adminGuard, registerAdminRoutes, type AdminDeps } from "./admin.js";
 import { allowedOrigins, originOf } from "./origins.js";
 import { buildStatus, type FoundryActivity, type MonitorSources } from "./status.js";
@@ -119,16 +120,19 @@ export async function startApi(store: Store, getRecording: () => SessionRow | nu
     // recently gets new recordings.
     const campaign = parsed.data.world ? store.touchWorld(parsed.data.world, parsed.data.worldTitle ?? null) : store.defaultCampaign({ create: false });
     store.setMeta("roster_world", parsed.data.world ?? null);
-    const actorsJson = JSON.stringify(parsed.data.actors, null, 2);
-    writeFileAtomic(foundryActorsFile(), actorsJson);
+    writeFileAtomic(foundryActorsFile(), JSON.stringify(parsed.data.actors, null, 2));
     if (campaign && parsed.data.world) saveVocabulary(campaign.folder, parsed.data);
     // The session's own copy: the session named in the sync (start/stop), else the one recording.
     const session = (parsed.data.sessionId ? findSession(parsed.data.sessionId) : null) ?? getRecording();
+    // Portraits the session wants and doesn't have: the module uploads them next (0.10.0+).
+    let avatars: string[] = [];
     if (session) {
       const p = sessionPaths(session.id);
       fs.mkdirSync(p.recording, { recursive: true });
-      writeFileAtomic(p.recordingActors, actorsJson);
-      if (p.recordingActors !== p.actors) writeFileAtomic(p.actors, actorsJson);
+      const actors = sessionActors(parsed.data.actors, p.recording);
+      writeFileAtomic(p.recordingActors, JSON.stringify(actors, null, 2));
+      publishActors(p.recording, p.dir);
+      avatars = wantedAvatars(actors, new Set(rows.map((r) => r.actor_id).filter((id): id is string => Boolean(id))));
     }
     foundry.lastRosterAt = new Date().toISOString();
     foundry.lastRosterWorld = parsed.data.world;
@@ -139,7 +143,26 @@ export async function startApi(store: Store, getRecording: () => SessionRow | nu
       console.log(`[api] asking Foundry to link ${links.length} user(s) to their Discord IDs (from /scrib map)`);
       bus.emitEvent({ type: "roster.link", links });
     }
-    return { ok: true, users: rows.length, actors: parsed.data.actors.length, links: links.length };
+    return { ok: true, users: rows.length, actors: parsed.data.actors.length, links: links.length, sessionId: session?.id ?? null, avatars };
+  });
+
+  // A player character's portrait, read by the bridge client from Foundry and kept with the
+  // session (avatars.ts). Sent for the actors the roster reply lists in `avatars`.
+  app.post<{ Params: { id: string; actorId: string } }>("/sessions/:id/avatars/:actorId", async (req, reply) => {
+    const s = findSession(req.params.id);
+    if (!s) return reply.code(404).send({ error: "no such session" });
+    const parsed = AvatarUploadSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.message });
+    const p = sessionPaths(s.id);
+    try {
+      const saved = saveAvatar(p.recording, req.params.actorId, parsed.data);
+      if (!saved.ok) return reply.code(saved.status).send({ error: saved.error });
+      publishActors(p.recording, p.dir);
+      return { ok: true, file: saved.file, bytes: saved.bytes };
+    } catch (err) {
+      console.warn(`[api] couldn't save a portrait for session ${s.number}: ${err}`);
+      return reply.code(500).send({ error: "could not save the portrait" });
+    }
   });
 
   if (admin) registerAdminRoutes(app, store, admin, () => foundry.sockets);

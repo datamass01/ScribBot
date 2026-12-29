@@ -5,6 +5,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { publishActors } from "./avatars.js";
 import { config } from "./config.js";
 import { recordingRel, type SessionRow, type Store } from "./db.js";
 import { renameWithRetry, writeFileAtomic } from "./fsutil.js";
@@ -135,7 +136,7 @@ export interface ComposeResult {
 }
 
 /**
- * Writes the game's transcript.json/.md, chatlog.json and actors.json from its recordings.
+ * Writes the game's transcript.json/.md, chatlog.json, actors.json and avatars/ from its recordings.
  * Safe to run any time: the recordings are never changed, and every file is replaced atomically.
  * In the old flat layout the worker already writes the game's files, so there is nothing to do.
  */
@@ -190,8 +191,9 @@ export function composeSession(store: Store, id: string): ComposeResult {
     .map((f) => ChatLogSchema.parse(readJson(f)));
   const chatlog = combineChatlogs(logs);
   if (chatlog) writeFileAtomic(root.chatlog, JSON.stringify(chatlog, null, 2));
-  const actors = [...ids].reverse().map((rid) => sessionPaths(rid).recordingActors).find((f) => fs.existsSync(f));
-  if (actors) writeFileAtomic(root.actors, fs.readFileSync(actors, "utf8"));
+  // The latest recording's actors, with the portraits saved beside them.
+  const actors = [...ids].reverse().map((rid) => sessionPaths(rid)).find((p) => fs.existsSync(p.recordingActors));
+  if (actors) publishActors(actors.recording, root.dir);
 
   return { recordings: ids.length, lines, chatMessages: chatlog?.messages.length ?? 0, combats: chatlog?.combats.length ?? 0 };
 }

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "img": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "image/avif",
+        "image/svg+xml"
+      ]
+    },
+    "data": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "img",
+    "type",
+    "data"
+  ]
+}

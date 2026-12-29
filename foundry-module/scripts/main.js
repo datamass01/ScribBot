@@ -3,7 +3,8 @@
  *
  * One browser, the "bridge", talks to the bot: the active GM's by default, or the user
  * picked in the "Bridge user" setting (which may be a player, e.g. whoever runs the bot):
- *  - pushes the user → character roster (so Discord voices map to actors)
+ *  - pushes the user → character roster (so Discord voices map to actors), with each character's
+ *    sheet details and biography, and the player characters' portraits while a session records
  *  - when recording stops, uploads that window's chat messages and combats
  *  - when the summary is ready, fetches it and gets a JournalEntry created
  *  - when asked (/scrib story, or the Journal sidebar), imports a story write-up the same way
@@ -14,7 +15,7 @@
  *  - writes users' "Discord ID" flags from the bot's /scrib map links (roster.link), relayed the same way
  */
 import { worldVocabulary } from "./vocabulary.js";
-import { actorDetails, changesDetails, hasDetails, isDetailItem } from "./actors.js";
+import { AVATAR_MAX_BYTES, actorDetails, changesDetails, hasDetails, imageType, isDetailItem, portraitOf } from "./actors.js";
 import { buildJournalPages, buildStoryPages } from "./journal.js";
 import { bridgeRole, journalTarget, planDiscordLinks, shouldExportMessage } from "./roles.js";
 
@@ -215,12 +216,49 @@ class Bridge {
       id: a.id,
       name: a.name,
       type: a.type ?? null,
+      img: portraitOf(a),
       ...(hasDetails(a) ? actorDetails(a) : {}),
     }));
     // worldTitle names the campaign in the ScribBot Console (the bot files it under the world id).
     const body = { world: game.world.id, worldTitle: game.world.title ?? null, users, actors, vocabulary: worldVocabulary(game), ...(sessionId ? { sessionId } : {}) };
     const res = await this.api("/roster", { method: "POST", body });
     log(`roster synced: ${res.users} users, ${res.actors} actors`);
+    // While a session is recording the bot keeps the player characters' portraits with it, and
+    // lists the ones it still needs (bot 0.10.0+; an older bot sends no list).
+    if (res.sessionId && res.avatars?.length) await this.uploadAvatars(res.sessionId, res.avatars);
+  }
+
+  /** Read each actor's portrait from this Foundry server and send it to the bot. One that can't be read is skipped. */
+  async uploadAvatars(sessionId, actorIds) {
+    let sent = 0;
+    for (const id of actorIds) {
+      const img = portraitOf(game.actors.get(id));
+      if (!img) continue;
+      try {
+        // Paths are relative to Foundry's root (its route prefix included); a full URL is used as it is.
+        const url = /^[a-z][a-z0-9+.-]*:|^\/\//i.test(img) ? img : foundry.utils.getRoute(img);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const type = imageType(blob.type, img);
+        if (!type) throw new Error(`not an image ScribBot keeps (${blob.type || "unknown type"})`);
+        if (blob.size > AVATAR_MAX_BYTES) throw new Error(`over ${AVATAR_MAX_BYTES / 1024 / 1024} MB`);
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error ?? new Error("could not read the image"));
+          reader.readAsDataURL(blob);
+        });
+        await this.api(`/sessions/${encodeURIComponent(sessionId)}/avatars/${encodeURIComponent(id)}`, {
+          method: "POST",
+          body: { img, type, data: dataUrl.slice(dataUrl.indexOf(",") + 1) },
+        });
+        sent++;
+      } catch (err) {
+        log(`portrait of ${game.actors.get(id)?.name ?? id} not sent (${img}): ${err.message}`);
+      }
+    }
+    if (sent) log(`portraits sent: ${sent} of ${actorIds.length}`);
   }
 
   // ---- chat + combat export
@@ -640,7 +678,8 @@ Hooks.on("updateCombat", (combat, changes) => {
 Hooks.on("updateCombatant", (combatant) => combatant.parent && combatTracker.save(combatant.parent));
 Hooks.on("deleteCombat", (combat) => combatTracker.save(combat, { endedAt: Date.now() }));
 
-// Keep the roster fresh when characters are assigned, renamed, level up or their details change.
+// Keep the roster fresh when characters are assigned, renamed, level up or their details,
+// biography or portrait change.
 // While recording, the bot also saves each sync as the session's copy of the actor details.
 const resync = foundry.utils.debounce(() => {
   if (role().act && bridge.socket?.readyState === WebSocket.OPEN) bridge.syncRoster().catch((e) => console.error(e));

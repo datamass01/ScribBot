@@ -21,7 +21,7 @@ import { mergedInto } from "./merge.js";
 import { trashFolder } from "./trash.js";
 
 /** Files that belong to a recording; everything else in an old folder belongs to the game. */
-const RECORDING_FILES = new Set(["timeline.json", "timeline.segments.jsonl", "audio", "transcript.partial.jsonl", "transcript.json", "transcript.md", "chatlog.json", "actors.json"]);
+const RECORDING_FILES = new Set(["timeline.json", "timeline.segments.jsonl", "audio", "transcript.partial.jsonl", "transcript.json", "transcript.md", "chatlog.json", "actors.json", "avatars"]);
 /** A game's own write-ups (kept at the game's root). */
 const GAME_FILES = new Set(["summary.json", "summary.md", "notes.json", "story"]);
 const PREMERGE = /^(timeline\.json|transcript\.json|transcript\.md|chatlog\.json)\.premerge-(\d+)$/;

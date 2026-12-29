@@ -19,6 +19,7 @@ import { applyLayout, planLayout } from "../migrate-layout.js";
 import { workerHealth } from "../worker-client.js";
 import { deleteSession, purgeSession, restoreSession, trashFolder } from "../trash.js";
 import { llmConfigProblem } from "../summarize/readiness.js";
+import { sessionRoles } from "../roles.js";
 
 /**
  * The Console's API (docs/console-design.md §3.2). Each route wraps what a slash command already
@@ -35,7 +36,7 @@ export interface AdminSessions {
   stopFromConsole(sessionId: string): Promise<SessionRow>;
   processFromConsole(session: SessionRow, opts: { summaryOnly?: boolean; retranscribe?: boolean }): Promise<void>;
   /** `/scrib summarize what:story`: the LLM writes the story (the Console's Summary); runs in the background. */
-  writeStoryFromConsole(session: SessionRow): Promise<void>;
+  writeStoryFromConsole(session: SessionRow, roles?: Record<string, string>): Promise<void>;
   /** `/scrib revise`: the LLM corrects the summary as `feedback` says; runs in the background. */
   reviseFromConsole(session: SessionRow, feedback: string): Promise<void>;
   /** Post the session's summary, story or transcript to a Discord text channel (the session's own by default). */
@@ -305,11 +306,21 @@ export function registerAdminRoutes(app: FastifyInstance, store: Store, deps: Ad
     }),
   );
 
+  // Who the recordings mark as GM. With more than one, the Console asks what each is before a summary is written.
+  app.get(
+    "/admin/sessions/:id/roles",
+    handle((req: IdReq) => {
+      const s = usable(find(req.params.id));
+      return sessions.isRecording(s.id) ? { ask: false, gms: [], characters: [] } : sessionRoles(store, s);
+    }),
+  );
+
+  const WriteBody = z.object({ roles: z.record(z.string(), z.string().min(1)).optional() }).optional();
   app.post(
     "/admin/sessions/:id/story/write",
     handle(async (req: IdReq) => {
       const s = usable(find(req.params.id));
-      await sessions.writeStoryFromConsole(s);
+      await sessions.writeStoryFromConsole(s, WriteBody.parse(req.body)?.roles);
       return { ok: true, session: summary(find(s.id)) };
     }),
   );

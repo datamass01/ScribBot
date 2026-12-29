@@ -64,12 +64,15 @@ export function sessionPaths(sessionId: string) {
     recordingChatlog: path.join(recording, "chatlog.json"),
     /** Character and NPC details as Foundry reported them during this recording. */
     recordingActors: path.join(recording, "actors.json"),
+    /** The player characters' portraits, named by actors.json's `avatar` (avatars.ts). */
+    recordingAvatars: path.join(recording, "avatars"),
     // The game's files, built from its recordings (layout.ts composeSession).
     transcriptJson: path.join(dir, "transcript.json"),
     transcriptMd: path.join(dir, "transcript.md"),
     chatlog: path.join(dir, "chatlog.json"),
     /** Character and NPC details from Foundry as they stood this session. */
     actors: path.join(dir, "actors.json"),
+    avatars: path.join(dir, "avatars"),
     notes: path.join(dir, "notes.json"),
     summary: path.join(dir, "summary.json"),
     summaryMd: path.join(dir, "summary.md"),

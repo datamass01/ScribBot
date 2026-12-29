@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "type": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "img": {
+        "default": null,
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 2000
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "classes": {
+        "default": [],
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "level": {
+              "default": null,
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "level": {
+        "default": null,
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "race": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "gender": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "age": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "height": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "weight": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "hpMax": {
+        "default": null,
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "biography": {
+        "default": null,
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 50000
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "avatar": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "name"
+    ]
+  }
+}

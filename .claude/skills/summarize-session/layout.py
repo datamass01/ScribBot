@@ -27,6 +27,10 @@ CAMPAIGN_FILES = {
 SAFE_FOLDER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 TEMPLATE_PLACEHOLDERS = {"BYLINE", "SUMMARY_MAX_CHARS", "CHARACTER_TABLE", "DEEDS"}
 IMAGE_PLACEHOLDERS = {"TITLE", "SUMMARY", "CHARACTERS"}
+# How each character looks, condensed from their biography for the image prompt: the story folder's
+# file, and the longest look used (bot/src/character-looks.ts holds the same two).
+LOOKS_FILE = "character-looks.json"
+LOOK_MAX_CHARS = 300
 
 
 def campaign_dir() -> Path:
@@ -236,7 +240,7 @@ def section(story: str, name: str) -> str:
 def image_prompt(story: str, characters: list[str], folder: str | None = None) -> tuple[Path, str]:
     """The campaign's banner image prompt (image-prompt.md) filled in from a finished story:
     {{TITLE}} (its "# " line), {{SUMMARY}} (High level summary, else the start of The story or the first section)
-    and {{CHARACTERS}} (e.g. "Sparrow, a half-elf Rogue 5"). Returns (source file, prompt)."""
+    and {{CHARACTERS}} (e.g. "Sparrow, a half-elf Rogue 5: lean, a scar on her cheek"). Returns (source file, prompt)."""
     path, text = read_campaign_file("image-prompt.md", folder)
     problems = image_prompt_problems(text)
     if problems:

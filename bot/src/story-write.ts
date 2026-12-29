@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { writeLooks } from "./character-looks.js";
 import { REPO_ROOT, config } from "./config.js";
 import type { Store } from "./db.js";
 import { renameWithRetry, writeFileAtomic } from "./fsutil.js";
@@ -20,7 +21,7 @@ import { createProvider, type ImageResult, type LLMProvider } from "./summarize/
  * 3. `verify.py` checks it; failures go back to the model to fix, up to `FIX_TRIES` times. A story
  *    that still fails is kept (approving it is the reviewer's call) with its failures in `verify.json`.
  * 4. With a CLI provider, the CLI is asked to make the banner from the campaign's image prompt with its
- *    own image tool; a picture is saved next to the story and linked under its title. A CLI that can't
+ *    own image tool (each character's look in it is condensed from their biography first: character-looks.ts); a picture is saved next to the story and linked under its title. A CLI that can't
  *    says so, and the story is saved without one.
  * 5. `summary.story.md` is written atomically; one already there is copied to `story/previous/` first.
  */
@@ -79,6 +80,8 @@ const PrepareOutput = z.object({
   prompt: z.string(),
   template: z.string(),
   unconfirmed: z.array(z.string()).default([]),
+  /** More than one GM was recorded and nobody has said who is who: the role prepare.py took for each, from the mappings. */
+  unconfirmedRoles: z.array(z.object({ displayName: z.string(), role: z.string() })).default([]),
 });
 
 const StoryReply = z.object({
@@ -195,7 +198,7 @@ export function fixPrompt(pack: string, draft: string, failures: string[]): stri
 export async function writeStory(
   store: Store,
   sessionId: string,
-  opts: { provider?: LLMProvider; run?: ScriptRunner; log?: (msg: string) => void } = {},
+  opts: { provider?: LLMProvider; run?: ScriptRunner; log?: (msg: string) => void; roleArgs?: string[] } = {},
 ): Promise<StoryWriteResult> {
   const session = store.getSession(sessionId);
   if (!session) throw new Error("No such session.");
@@ -207,7 +210,8 @@ export async function writeStory(
 
   // 1. Prepare: --out keeps the pack where the bot looks for the story.
   log(`[story] session ${session.number}: preparing the evidence pack`);
-  const prep = await run("prepare.py", [sessionId, "--out", dir, "--unconfirmed-ok", "--json"]);
+  //    roleArgs: who the Console said each recorded GM is (`--role <discord id>=<GM|character>`, see roles.ts).
+  const prep = await run("prepare.py", [sessionId, "--out", dir, "--unconfirmed-ok", "--json", ...(opts.roleArgs ?? [])]);
   if (prep.code !== 0) throw new Error(`prepare.py failed: ${tail(prep.stderr || prep.stdout) || `exit code ${prep.code}`}`);
   const last = prep.stdout.trim().split(/\r?\n/).pop() ?? "";
   let prepared: z.infer<typeof PrepareOutput>;
@@ -218,6 +222,10 @@ export async function writeStory(
   }
   if (prepared.unconfirmed.length) {
     log(`[story] session ${session.number}: unconfirmed names, treated as real people: ${prepared.unconfirmed.join(", ")}`);
+  }
+  if (prepared.unconfirmedRoles.length) {
+    const roles = prepared.unconfirmedRoles.map((r) => `${r.displayName} as ${r.role === "GM" ? "the GM" : `${r.role}'s player`}`);
+    log(`[story] session ${session.number}: more than one GM was recorded; unconfirmed roles, taken from the mappings: ${roles.join(", ")}`);
   }
   const pack = fs.readFileSync(prepared.pack, "utf8");
 
@@ -232,6 +240,8 @@ export async function writeStory(
   let requests = 1;
 
   // 3. Check, and have the model fix what verify.py finds. --image-prompt: the banner's prompt even if it fails.
+  //    First each character's look, condensed from their biography, for verify.py to put in that prompt.
+  await writeLooks(provider, prepared.lines, dir, log);
   const draft = path.join(dir, "draft.story.md");
   const imagePrompt = path.join(dir, "image-prompt.md");
   fs.rmSync(imagePrompt, { force: true }); // an older story's
@@ -265,7 +275,7 @@ export async function writeStory(
   writeFileAtomic(target, markdown);
   writeFileAtomic(
     path.join(dir, "verify.json"),
-    JSON.stringify({ checkedAt: new Date().toISOString(), provider: provider.name, model: provider.model, requests, unconfirmed: prepared.unconfirmed, banner, ...check }, null, 2),
+    JSON.stringify({ checkedAt: new Date().toISOString(), provider: provider.name, model: provider.model, requests, unconfirmed: prepared.unconfirmed, unconfirmedRoles: prepared.unconfirmedRoles, banner, ...check }, null, 2),
   );
   const verdict = check.pass ? "passed verify.py" : check.checked ? `${check.failures.length} verify.py problem(s) left` : "not checked";
   log(`[story] session ${session.number}: "${title}" written (${requests} request(s), ${verdict})`);

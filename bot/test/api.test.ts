@@ -78,11 +78,11 @@ describe("Foundry API", () => {
         ],
       }),
     });
-    expect(await res.json()).toEqual({ ok: true, users: 2, actors: 2, links: 0 });
+    expect(await res.json()).toEqual({ ok: true, users: 2, actors: 2, links: 0, sessionId: null, avatars: [] });
     expect(store.getRoster().find((r) => r.foundry_user_id === "u1")).toMatchObject({ actor_name: "Thorin", discord_id: "111" });
     const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "foundry-actors.json"), "utf8"));
     expect(saved[0]).toMatchObject({ name: "Thorin", classes: [{ name: "Fighter", level: 3 }, { name: "Rogue", level: 2 }], level: 5 });
-    expect(saved[1]).toMatchObject({ name: "Grubnak", classes: [], level: null, race: null, hpMax: null });
+    expect(saved[1]).toMatchObject({ name: "Grubnak", classes: [], level: null, race: null, hpMax: null, img: null, biography: null });
     const cache = path.join(dataDir, "campaigns", store.campaignByWorld("w")!.folder, "foundry-vocabulary.json");
     expect(JSON.parse(fs.readFileSync(cache, "utf8"))).toMatchObject({ extended: false, groups: { actors: ["Thorin", "Grubnak"] } });
   });
@@ -194,8 +194,59 @@ describe("Foundry API", () => {
     expect(res.status).toBe(200);
     const { sessionPaths } = await import("../src/paths.js");
     for (const file of [sessionPaths("s-actors").recordingActors, sessionPaths("s-actors").actors]) {
-      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual([{ ...actor, classes: [], level: null }]);
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual([{ ...actor, classes: [], level: null, img: null, biography: null, avatar: null }]);
     }
+  });
+
+  it("keeps the biography and the player characters' portraits with the session", async () => {
+    store.createSession({ id: "s-avatars", guildId: "g", channelId: "c", textChannelId: null, startedAt: new Date().toISOString() });
+    const roster = store.getRoster();
+    const { sessionPaths } = await import("../src/paths.js");
+    const p = sessionPaths("s-avatars");
+    const pc = { id: "pc1", name: "Elara", type: "character", img: "worlds/w/elara.webp", biography: "Born in Vell.\n\nHunts the Eye." };
+    const actors = [
+      pc,
+      { id: "npc1", name: "Mayor Vell", type: "npc", img: "worlds/w/vell.png", biography: "The mayor." },
+      { id: "pet1", name: "Ash", type: "npc", img: "worlds/w/ash.png" }, // a user's assigned actor
+      { id: "pc2", name: "New Hero", type: "character", img: "icons/svg/mystery-man.svg" },
+    ];
+    const users = [{ id: "u9", name: "Bo", character: { id: "pet1", name: "Ash" } }];
+    const sync = async (list: unknown[] = actors) =>
+      (await fetch(`${base}/roster`, { method: "POST", headers: auth, body: JSON.stringify({ world: "w", users, actors: list, sessionId: "s-avatars" }) })).json();
+    const upload = (actorId: string, body: unknown) =>
+      fetch(`${base}/sessions/s-avatars/avatars/${actorId}`, { method: "POST", headers: auth, body: JSON.stringify(body) });
+    const read = (file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as { id: string; avatar: string | null; biography: string | null }[];
+
+    // Player characters and assigned actors only; never NPCs or Foundry's placeholder icon.
+    expect(await sync()).toMatchObject({ sessionId: "s-avatars", avatars: ["pc1", "pet1"] });
+    expect(read(p.actors)[0]).toMatchObject({ biography: pc.biography, img: pc.img, avatar: null });
+
+    const png = Buffer.from("not really a png");
+    const res = await upload("pc1", { img: pc.img, type: "image/webp", data: png.toString("base64") });
+    expect(await res.json()).toEqual({ ok: true, file: "avatars/pc1.webp", bytes: png.length });
+    for (const [file, dir] of [[p.recordingActors, p.recordingAvatars], [p.actors, p.avatars]] as const) {
+      expect(read(file)[0]!.avatar).toBe("avatars/pc1.webp");
+      expect(fs.readFileSync(path.join(dir, "pc1.webp"))).toEqual(png);
+    }
+
+    // Refused: a portrait read before the actor's image changed, an unknown actor, a bad id, a bad type.
+    expect((await upload("pc1", { img: "old.webp", type: "image/webp", data: "AAAA" })).status).toBe(409);
+    expect((await upload("nobody", { img: "x.png", type: "image/png", data: "AAAA" })).status).toBe(404);
+    expect((await upload("..%2F..%2Fevil", { img: "x.png", type: "image/png", data: "AAAA" })).status).toBe(400);
+    expect((await upload("pc1", { img: pc.img, type: "text/html", data: "AAAA" })).status).toBe(400);
+
+    // The next sync keeps the saved portrait and asks only for what is missing.
+    expect(await sync()).toMatchObject({ avatars: ["pet1"] });
+    expect(read(p.recordingActors)[0]!.avatar).toBe("avatars/pc1.webp");
+
+    // A new image on the sheet: asked for again, and the new file replaces the old one.
+    const changed = [{ ...pc, img: "worlds/w/elara-2.png" }, ...actors.slice(1)];
+    expect(await sync(changed)).toMatchObject({ avatars: ["pc1", "pet1"] });
+    expect(read(p.actors)[0]!.avatar).toBeNull();
+    expect((await upload("pc1", { img: "worlds/w/elara-2.png", type: "image/png", data: png.toString("base64") })).status).toBe(200);
+    expect(fs.readdirSync(p.recordingAvatars)).toEqual(["pc1.png"]);
+    expect(fs.readdirSync(p.avatars)).toEqual(["pc1.png"]);
+    store.replaceRoster(roster);
   });
 
 });

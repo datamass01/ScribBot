@@ -126,6 +126,46 @@ export const JournalAckSchema = z.object({
 });
 export type JournalAck = z.infer<typeof JournalAckSchema>;
 
+/** A Foundry actor as the module reports it (foundry-module/scripts/actors.js). */
+export const RosterActorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: z.string().nullable().default(null),
+  /** The portrait as Foundry stores it: a path in its data folder, or a URL (module 0.10.0+). */
+  img: z.string().max(2000).nullable().default(null),
+  // Player characters and NPCs only, read from the sheet.
+  /** Class(es) and total level. */
+  classes: z.array(z.object({ name: z.string(), level: z.number().nullable().default(null) })).default([]),
+  level: z.number().nullable().default(null),
+  /** Free text as written on the sheet (e.g. "5 ft. 10 in.", "180 lbs."). */
+  race: z.string().nullable().default(null),
+  gender: z.string().nullable().default(null),
+  age: z.string().nullable().default(null),
+  height: z.string().nullable().default(null),
+  weight: z.string().nullable().default(null),
+  hpMax: z.number().nullable().default(null),
+  /** The sheet's biography as plain text, paragraphs kept, GM secrets left out (module 0.10.0+). */
+  biography: z.string().max(50_000).nullable().default(null),
+});
+export type RosterActor = z.infer<typeof RosterActorSchema>;
+
+/**
+ * An actor in a session's actors.json: the report, plus the portrait file saved beside it
+ * (`avatars/<actor id>.<ext>`, relative to the folder actors.json is in), once it has been uploaded.
+ */
+export const SessionActorSchema = RosterActorSchema.extend({ avatar: z.string().nullable().default(null) });
+export type SessionActor = z.infer<typeof SessionActorSchema>;
+
+/** A portrait the module uploads for a session (POST /sessions/:id/avatars/:actorId). */
+export const AvatarUploadSchema = z.object({
+  /** The actor's `img` this was read from; ignored if the actor's portrait has changed since. */
+  img: z.string().min(1).max(2000),
+  type: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/svg+xml"]),
+  /** The file, base64-encoded. */
+  data: z.string().min(1),
+});
+export type AvatarUpload = z.infer<typeof AvatarUploadSchema>;
+
 const worldNames = z.array(z.string().max(200)).max(5000);
 export const RosterPayloadSchema = z.object({
   vocabulary: z.object({ scenes: worldNames, items: worldNames, spells: worldNames, journals: worldNames }).optional(),
@@ -144,26 +184,7 @@ export const RosterPayloadSchema = z.object({
         .default(null),
     }),
   ),
-  actors: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        type: z.string().nullable().default(null),
-        // Player characters and NPCs only, read from the sheet (foundry-module/scripts/actors.js).
-        /** Class(es) and total level. */
-        classes: z.array(z.object({ name: z.string(), level: z.number().nullable().default(null) })).default([]),
-        level: z.number().nullable().default(null),
-        /** Free text as written on the sheet (e.g. "5 ft. 10 in.", "180 lbs."). */
-        race: z.string().nullable().default(null),
-        gender: z.string().nullable().default(null),
-        age: z.string().nullable().default(null),
-        height: z.string().nullable().default(null),
-        weight: z.string().nullable().default(null),
-        hpMax: z.number().nullable().default(null),
-      }),
-    )
-    .default([]),
+  actors: z.array(RosterActorSchema).default([]),
   /** Also save the actors as this session's copy (sent at session start and stop). */
   sessionId: z.string().optional(),
 });

@@ -239,6 +239,8 @@ export async function writeStorySession(
     provider?: LLMProvider;
     run?: ScriptRunner;
     onStory?: (result: StoryWriteResult) => Promise<unknown> | void;
+    /** `prepare.py --role` values, when the Console confirmed who each recorded GM is. */
+    roleArgs?: string[];
   } = {},
 ) {
   const session = store.getSession(sessionId);
@@ -254,7 +256,7 @@ export async function writeStorySession(
   };
   try {
     setStatus("summarizing");
-    const result = await writeStory(store, sessionId, { log, provider: opts.provider, run: opts.run });
+    const result = await writeStory(store, sessionId, { log, provider: opts.provider, run: opts.run, roleArgs: opts.roleArgs });
     store.markSummarized(sessionId);
     // verify.py's remaining problems are the reviewer's call, and a CLI that made no banner says why:
     // the session's notice lists both.

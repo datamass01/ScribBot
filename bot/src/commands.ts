@@ -33,6 +33,7 @@ import { readTimeline } from "./timeline.js";
 import type { SummaryFile } from "./summarize/schema.js";
 import { backlogMinutes, canAutostart, ensureWorker, workerHealth } from "./worker-client.js";
 import { findStoryFile, loadStory } from "./story.js";
+import { roleArgs as toRoleArgs, sessionRoles } from "./roles.js";
 import { readSummaryFile } from "./summarize/summarize.js";
 import { announceStory, announceSummary, approve, reviewState, type ReviewKind } from "./review.js";
 
@@ -848,8 +849,9 @@ export class CommandHandler {
     if (problem) throw new Error(problem);
   }
 
-  private runStoryWrite(sessionId: string, channelId: string | null) {
+  private runStoryWrite(sessionId: string, channelId: string | null, roleArgs?: string[]) {
     void writeStorySession(this.store, sessionId, {
+      roleArgs,
       notify: (text) => this.send(channelId, text),
       onStory: (r) => this.storyNotice(channelId, r),
     }).catch(() => {
@@ -868,10 +870,12 @@ export class CommandHandler {
   }
 
   /** "Write summary" in the Console: `/scrib summarize what:story`; the result is posted in the session's text channel. */
-  async writeStoryFromConsole(session: SessionRow) {
+  async writeStoryFromConsole(session: SessionRow, roles?: Record<string, string>) {
     await this.checkWriteStory(session);
+    // More than one GM recorded: the Console asked who each one is in this game (roles.ts).
+    const roleArgs = roles ? toRoleArgs(sessionRoles(this.store, session), roles) : undefined;
     console.log(`[commands] session ${session.number}: story requested from the Console`);
-    this.runStoryWrite(session.id, session.text_channel_id);
+    this.runStoryWrite(session.id, session.text_channel_id, roleArgs);
   }
 
   private async story(i: ChatInputCommandInteraction<"cached">) {

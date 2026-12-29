@@ -26,7 +26,7 @@ const NOTES = {
   "summary-template": { card: "writing", file: "summary-template.md", label: "Summary template",
     help: "The summary's skeleton. Each “## ” heading is a section, kept in this order, and each <note> tells the writer what goes there. A “---” line separates the story from the table notes. Placeholders: {{BYLINE}}, {{CHARACTER_TABLE}} (the roster from Foundry, needed under “## Characters in Session”), {{DEEDS}} and {{SUMMARY_MAX_CHARS}}. ScribBot checks the sections it knows (High level summary, Characters and NPCs in Session, Objectives Completed) only when the template has them. <!-- comments --> are notes to yourself and are left out." },
   "image-prompt": { card: "writing", file: "image-prompt.md", label: "Image generation prompt", spell: true,
-    help: "The prompt for a banner picture for each summary. Once a summary passes its check, ScribBot fills in {{TITLE}}, {{SUMMARY}} and {{CHARACTERS}} and saves it next to the summary as story/image-prompt.md, ready for an image generator. Save the picture as banner.png beside it to show it in Foundry." },
+    help: "The prompt for a banner picture for each summary. Once a summary passes its check, ScribBot fills in {{TITLE}}, {{SUMMARY}} and {{CHARACTERS}} (each character's race, gender and class, and how they look, condensed from the biography on their Foundry sheet) and saves it next to the summary as story/image-prompt.md, ready for an image generator. Save the picture as banner.png beside it to show it in Foundry." },
 };
 const CARDS = {
   vocabulary: { id: "cp-vocabulary", title: "Campaign vocabulary", when: "Applies to new transcripts and summaries" },

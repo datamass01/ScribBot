@@ -111,6 +111,42 @@ export function playwrightLauncher(base: LaunchOptions): FoundryLauncher {
   };
 }
 
+/**
+ * Logs in and waits for the world, for a script that only reads it (scripts/refresh-actors.ts):
+ * the module isn't configured, nothing connects to the bot and nothing is posted. `evaluate`
+ * takes the page's code as a string (functions passed from tsx don't run in the page).
+ */
+export async function openWorld(opts: Omit<LaunchOptions, "botUrl" | "apiToken">) {
+  const { chromium } = await loadPlaywright();
+  const isPath = /[\\/]/.test(opts.browser);
+  const browser = await chromium
+    .launch({ headless: !opts.headed, args: BROWSER_ARGS, ...(isPath ? { executablePath: opts.browser } : opts.browser === "chromium" ? {} : { channel: opts.browser }) })
+    .catch((err) => {
+      throw new JoinError("not-installed", `could not start the browser (${firstLine(err)}).`);
+    });
+  try {
+    const context = await browser.newContext({ userAgent: desktopUserAgent(browser.version()), viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => {
+      try {
+        localStorage.setItem("core.noCanvas", "true");
+      } catch {
+        // storage blocked: the canvas just loads
+      }
+    });
+    const page = await context.newPage();
+    page.on("dialog", (d) => void d.dismiss().catch(() => {}));
+    await login(page, opts);
+    await waitReady(page);
+    return {
+      evaluate: <T>(script: string): Promise<T> => page.evaluate(script) as Promise<T>,
+      close: () => browser.close(),
+    };
+  } catch (err) {
+    await browser.close().catch(() => {});
+    throw err;
+  }
+}
+
 type Browser = Awaited<ReturnType<PW["chromium"]["launch"]>>;
 type Page = Awaited<ReturnType<Browser["newPage"]>>;
 
@@ -200,7 +236,7 @@ async function joinWorld(browser: Browser, opts: LaunchOptions, log: (msg: strin
   };
 }
 
-async function login(page: Page, opts: LaunchOptions) {
+async function login(page: Page, opts: Pick<LaunchOptions, "url" | "user" | "password">) {
   // Addresses saved before they were cleaned up on save may still end in /game or /join.
   const base = foundryBaseUrl(opts.url);
   const joinUrl = new URL("join", `${base}/`).toString();

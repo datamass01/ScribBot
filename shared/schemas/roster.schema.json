@@ -141,6 +141,18 @@
               "null"
             ]
           },
+          "img": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "classes": {
             "default": [],
             "type": "array",
@@ -210,6 +222,18 @@
             "type": [
               "number",
               "null"
+            ]
+          },
+          "biography": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50000
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
