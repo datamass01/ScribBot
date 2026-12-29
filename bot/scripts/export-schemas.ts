@@ -8,7 +8,7 @@ import { z } from "zod";
 import { REPO_ROOT } from "../src/config.js";
 import { GROUPS, LEGACY_KEYS, SETTINGS } from "../src/settings-catalog.js";
 import { ChunkNotesSchema, SummarySchema } from "../src/summarize/schema.js";
-import { ChatLogSchema, JournalAckSchema, RosterPayloadSchema, TimelineSchema, TranscriptSchema } from "../src/types.js";
+import { AvatarUploadSchema, ChatLogSchema, JournalAckSchema, RosterPayloadSchema, SessionActorSchema, TimelineSchema, TranscriptSchema } from "../src/types.js";
 
 const out = path.join(REPO_ROOT, "shared", "schemas");
 fs.mkdirSync(out, { recursive: true });
@@ -18,6 +18,8 @@ const schemas: Record<string, z.ZodType> = {
   transcript: TranscriptSchema,
   chatlog: ChatLogSchema,
   roster: RosterPayloadSchema,
+  "session-actors": z.array(SessionActorSchema),
+  "avatar-upload": AvatarUploadSchema,
   "journal-ack": JournalAckSchema,
   "chunk-notes": ChunkNotesSchema,
   summary: SummarySchema,

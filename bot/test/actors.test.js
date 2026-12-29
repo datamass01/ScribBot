@@ -1,10 +1,10 @@
 // Tests the Foundry module's character/NPC detail extraction (foundry-module/scripts/actors.js),
 // which feeds "Characters in Session" and the character details in the session write-up.
 import { describe, expect, it } from "vitest";
-import { actorDetails, changesDetails, hasDetails, isDetailItem, text } from "../../foundry-module/scripts/actors.js";
+import { BIOGRAPHY_LIMIT, actorDetails, biographyOf, changesDetails, hasDetails, imageType, isDetailItem, portraitOf, prose, text } from "../../foundry-module/scripts/actors.js";
 
 const item = (name, system, type = "class") => ({ name, type, system });
-const blank = { race: null, gender: null, age: null, height: null, weight: null, hpMax: null };
+const blank = { race: null, gender: null, age: null, height: null, weight: null, hpMax: null, biography: null };
 
 describe("actorDetails", () => {
   it("reads a PF1 character: multiclass levels without racial hit dice, race item, bio fields, max HP", () => {
@@ -30,6 +30,7 @@ describe("actorDetails", () => {
       height: "5 ft. 4 in.",
       weight: "120 lbs.",
       hpMax: 61,
+      biography: null,
     });
   });
 
@@ -63,6 +64,7 @@ describe("actorDetails", () => {
       height: "6'1\"",
       weight: "180 lb",
       hpMax: 52,
+      biography: null,
     });
   });
 
@@ -85,6 +87,55 @@ describe("actorDetails", () => {
   it("copes with an actor that has nothing on its sheet", () => {
     expect(actorDetails({ items: [] })).toEqual({ ...blank, classes: [], level: null });
     expect(actorDetails(undefined)).toEqual({ ...blank, classes: [], level: null });
+  });
+});
+
+describe("biographyOf", () => {
+  it("reads a PF1 or dnd5e biography as paragraphs of plain text, without GM secrets", () => {
+    const html = '<h2>Past</h2><p>Born in&nbsp;<strong>Vell</strong> &amp; raised by @UUID[Actor.abc]{Mayor Vell}.</p>' +
+      '<section class="secret" id="s1"><p>Secretly a devil.</p></section><p>Line one<br>line two &#8212; done.</p>';
+    const actor = { system: { details: { biography: { value: html } } } };
+    expect(biographyOf(actor)).toBe("Past\n\nBorn in Vell & raised by Mayor Vell.\n\nLine one\nline two — done.");
+    expect(actorDetails(actor).biography).toBe(biographyOf(actor));
+  });
+
+  it("adds dnd5e's public biography and accepts a plain string", () => {
+    expect(biographyOf({ system: { details: { biography: { value: "<p>Private.</p>", public: "<p>Known to all.</p>" } } } })).toBe("Private.\n\nKnown to all.");
+    expect(biographyOf({ system: { biography: "A wanderer." } })).toBe("A wanderer.");
+  });
+
+  it("joins pf2e's biography fields with their labels, and reads an NPC's public notes", () => {
+    const biography = { appearance: "Tall.", backstory: "<p>A smith's son.</p>", campaignNotes: "", edicts: ["x"], visibility: { backstory: true } };
+    expect(biographyOf({ system: { details: { biography } } })).toBe("Appearance: Tall.\n\nBackstory: A smith's son.");
+    expect(biographyOf({ system: { details: { publicNotes: "<p>Guards the gate.</p>" } } })).toBe("Guards the gate.");
+  });
+
+  it("is null without one, and cuts a very long one at a word", () => {
+    expect(biographyOf({ system: { details: { biography: { value: "<p> </p>" } } } })).toBeNull();
+    expect(biographyOf(undefined)).toBeNull();
+    const long = biographyOf({ system: { details: { biography: { value: "word ".repeat(10_000) } } } });
+    expect(long.length).toBeLessThanOrEqual(BIOGRAPHY_LIMIT);
+    expect(long.endsWith("word…")).toBe(true);
+  });
+
+  it("keeps paragraph breaks in prose", () => {
+    expect(prose("<p>One</p>\n<p>Two</p><ul><li>a</li><li>b</li></ul>")).toBe("One\n\nTwo\n\na\n\nb");
+    expect(prose(5)).toBeNull();
+  });
+});
+
+describe("portraits", () => {
+  it("sends the image path, never an inline image", () => {
+    expect(portraitOf({ img: " worlds/w/elara.webp " })).toBe("worlds/w/elara.webp");
+    expect(portraitOf({ img: "data:image/png;base64,AAAA" })).toBeNull();
+    expect(portraitOf({})).toBeNull();
+  });
+
+  it("picks the upload type from the response, else the file extension", () => {
+    expect(imageType("image/webp", "a.png")).toBe("image/webp");
+    expect(imageType("application/octet-stream", "worlds/w/Elara.JPG?123")).toBe("image/jpeg");
+    expect(imageType("", "a.svg")).toBe("image/svg+xml");
+    expect(imageType("text/html", "a.html")).toBeNull();
   });
 });
 
@@ -120,6 +171,7 @@ describe("sync triggers", () => {
     expect(changesDetails({ name: "New" })).toBe(true);
     expect(changesDetails({ system: { details: { age: "30" } } })).toBe(true);
     expect(changesDetails({ system: { attributes: { hp: { max: 40 } } } })).toBe(true);
+    expect(changesDetails({ img: "new.webp" })).toBe(true);
     expect(changesDetails({ system: { attributes: { hp: { value: 3 } } } })).toBe(false);
   });
 });

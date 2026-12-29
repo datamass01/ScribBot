@@ -113,6 +113,13 @@ describe("writing the story with the skill's scripts", () => {
     expect(JSON.parse(fs.readFileSync(path.join(dir, "verify.json"), "utf8"))).toMatchObject({ pass: true, model: "fake-1", requests: 2 });
   });
 
+  it("passes the Console's answer about who each recorded GM is to prepare.py", async () => {
+    const s = newSession();
+    const { run, calls } = fakeScripts([PASS]);
+    await writeStory(store, s.id, { provider: new FakeProvider([{ title: "The Bridge of Teeth", markdown: STORY }]), run, log: () => {}, roleArgs: ["--role", "222222=Sparrow"] });
+    expect(calls[0]!.slice(-2)).toEqual(["--role", "222222=Sparrow"]);
+  });
+
   it("keeps a story that still fails after the fixes, with its failures, and keeps the one it replaced", async () => {
     const s = newSession();
     fs.mkdirSync(path.dirname(storyPath(s.id)), { recursive: true });

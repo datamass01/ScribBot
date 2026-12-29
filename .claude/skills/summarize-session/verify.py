@@ -9,6 +9,8 @@ the same story/ folder). Fails (exit 1) when:
     to three consecutive lines from the same speaker): invented or paraphrased;
   - a quote matches a line prepare.py dropped as a hallucination;
   - the document contains line IDs ([L0123]): they are for the writer, not the reader;
+  - a letter or digit is written as a character reference ("&#84;he"): a word disguised to pass
+    a check. The document is checked as the reader sees it, with the references decoded;
   - "The story" has subheadings (it is one continuous tale);
   - a real person's name (Discord or Foundry user, nickname, or --real-name) appears
     in the story sections (everything above "## At the table");
@@ -17,7 +19,8 @@ the same story/ folder). Fails (exit 1) when:
   - a section is missing, repeated, unexpected or out of order (layout.SECTIONS);
   - "High level summary" is over 800 characters;
   - "Characters in Session" lacks the Character | Class(es) | Level | Player table, a
-    character, or disagrees with Foundry's class/level;
+    character, or disagrees with Foundry's class/level (also for a character sheet no player
+    is mapped to: a companion in the NPC table, an unmapped player character in this one);
   - "NPCs in Session" lacks the NPC | Race | Class(es) | Level | Part in the session table
     (or "None this session."), lists a player character, leaves a part empty, or disagrees
     with an NPC's Foundry sheet; "Objectives Completed" is empty;
@@ -35,6 +38,7 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -77,8 +81,25 @@ def lcs(a: list[str], b: list[str]) -> int:
     return prev[-1]
 
 
-def party_descriptions(data: dict) -> list[str]:
-    """"Sparrow, a half-elf female Rogue 5" for each player character, from the Foundry sheets in lines.json."""
+def character_looks(folder: Path) -> dict[str, str]:
+    """{character: look} from the story folder's character-looks.json: how each one looks, condensed from
+    their biography (at most layout.LOOK_MAX_CHARS each) by the bot or by whoever writes the story."""
+    try:
+        chars = json.loads((folder / layout.LOOKS_FILE).read_text(encoding="utf-8")).get("characters", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    looks = {}
+    for name, c in chars.items() if isinstance(chars, dict) else []:
+        look = c.get("look") if isinstance(c, dict) else c
+        look = re.sub(r"\s+", " ", look).strip().replace(";", ",").rstrip(" .,:") if isinstance(look, str) else ""
+        if look:
+            looks[name] = look[:layout.LOOK_MAX_CHARS]
+    return looks
+
+
+def party_descriptions(data: dict, looks: dict[str, str] | None = None) -> list[str]:
+    """"Sparrow, a half-elf female Rogue 5" for each player character, from the Foundry sheets in lines.json,
+    followed by ": <how they look>" for those with a look."""
     sheets = {a.get("name"): a for a in data.get("actorDetails", {}).get("party", [])}
     rows = data.get("characterRows") or [{"character": c} for c in data.get("characters", [])]
     out = []
@@ -86,17 +107,25 @@ def party_descriptions(data: dict) -> list[str]:
         a = sheets.get(r["character"], {})
         cls = layout.class_text(r.get("classes") or a.get("classes") or [])
         what = " ".join(x for x in (a.get("race"), a.get("gender") or a.get("sex"), cls if cls != layout.UNKNOWN else "") if x)
-        out.append(f"{r['character']}, {'an' if what[:1].lower() in 'aeiou' else 'a'} {what}" if what else r["character"])
+        who = f"{r['character']}, {'an' if what[:1].lower() in 'aeiou' else 'a'} {what}" if what else r["character"]
+        look = (looks or {}).get(r["character"])
+        out.append(f"{who}: {look}" if look else who)
     return out
 
 
 def write_image_prompt(story_path: Path, story: str, data: dict, campaign: str | None) -> None:
     """Save the campaign's banner image prompt, filled in from the finished story, as story/image-prompt.md."""
-    source, prompt = layout.image_prompt(story, party_descriptions(data), campaign)
+    looks = character_looks(story_path.parent)
+    source, prompt = layout.image_prompt(story, party_descriptions(data, looks), campaign)
     out = story_path.parent / "image-prompt.md"
     tmp = out.with_name(out.name + ".tmp")
     tmp.write_text(prompt, encoding="utf-8")
     tmp.replace(out)
+    party = data.get("actorDetails", {}).get("party", [])
+    missing = [a["name"] for a in party if (a.get("biography") or "").strip() and a.get("name") not in looks]
+    if looks or missing:
+        print(f"looks      {len(looks)} character look(s) from {layout.LOOKS_FILE}"
+              + (f"; none yet for {', '.join(missing)} (their sheets have a biography)" if missing else ""))
     print(f"image      {out} (from {source}): give it to an image generator, save the picture next to the story "
           f"as banner.png, and put ![Banner](banner.png) on its own line under the title")
 
@@ -115,6 +144,11 @@ def main():
 
     data = json.loads((args.lines or args.story.parent / "lines.json").read_text(encoding="utf-8"))
     story = args.story.read_text(encoding="utf-8")
+    # A letter or digit written as a character reference ("&#84;he story") reads the same as the
+    # plain one, in Foundry and on the site, but slips past every check on names and headings.
+    # Checked as what the reader sees, and failed further down.
+    disguised = [m.group(0) for m in re.finditer(r"&#(?:\d+|[xX][0-9a-fA-F]+);", story) if html.unescape(m.group(0)).isalnum()]
+    story = re.sub(r"&#(?:\d+|[xX][0-9a-fA-F]+);", lambda m: html.unescape(m.group(0)), story)
     # The template the story was started from: its campaign's own, the shared one, or the skill's.
     campaign = data.get("campaignFolder") or layout.campaign_folder_of(args.story.resolve())
     template_path = layout.use(campaign)
@@ -146,6 +180,9 @@ def main():
         return best, at
 
     fails, warns = [], []
+    if disguised:
+        fails.append(f"{len(disguised)} letter(s) written as character references ({', '.join(dict.fromkeys(disguised[:5]))}): "
+                     "write the plain letters. If a check then objects to a word, fix what it names, don't disguise the word")
 
     # Layout: every section, exactly once, in layout.SECTIONS order, with nothing extra between them.
     found = layout.headings(story)
@@ -196,6 +233,13 @@ def main():
         for col, e, g in zip(layout.CHARACTER_COLUMNS[1:], exp[1:], got[1:]):
             if e != layout.UNKNOWN and g != e:
                 fails.append(f"Characters in Session: {want['character']} {col} is '{g}', Foundry says '{e}'")
+    # A character whose player isn't mapped is no row of characterRows, but their sheet still says what they are.
+    for a in data.get("actorDetails", {}).get("others", []) if has_roster else []:
+        got = rows.get(a["name"])
+        exp = [layout.class_text(a.get("classes", [])), str(a["level"]) if a.get("level") is not None else layout.UNKNOWN]
+        for col, e, g in zip(layout.CHARACTER_COLUMNS[1:], exp, got[1:] if got else []):
+            if e != layout.UNKNOWN and g != e:
+                fails.append(f"Characters in Session: {a['name']} {col} is '{g}', Foundry says '{e}'")
 
     # NPCs: a table of named NPCs, like the character roster. Generic monsters belong to "Battles".
     npcs = layout.section(story, "NPCs in Session")
@@ -209,7 +253,8 @@ def main():
     elif npc_head and npc_cols != [c.lower() for c in layout.NPC_COLUMNS]:
         fails.append("NPCs in Session table columns must be: " + " | ".join(layout.NPC_COLUMNS))
     elif npc_head:
-        foundry = {a["name"].lower(): a for a in data.get("actorDetails", {}).get("npcs", [])}
+        details = data.get("actorDetails", {})
+        foundry = {a["name"].lower(): a for a in details.get("npcs", []) + details.get("others", [])}
         races = {w for a in foundry.values() for w in re.findall(r"[a-z]+", (a.get("race") or "").lower())}
         generic = layout.GENERIC_NAME_WORDS | races
         party = {c.lower() for c in data.get("characters", [])}
@@ -312,9 +357,13 @@ def main():
             table_side += allowed
     real = set(data.get("realNames", [])) | set(args.real_name)
     off_table = set(data.get("offTableNames", real)) | set(args.real_name)   # older lines.json: all real names
+    unconfirmed = set(data.get("unconfirmedNames", []))
     for name in sorted(real):
         hits = re.findall(rf"\b{re.escape(name)}\b", story_side)
-        if hits:
+        if hits and name in unconfirmed:
+            fails.append(f"unconfirmed name in the story sections: {name} ({len(hits)}x); nobody has confirmed whose it is, "
+                         "so leave it out and refer to them another way (their title, their role), spelled plainly")
+        elif hits:
             fails.append(f"real name in the story sections: {name} ({len(hits)}x); use the character's name")
     for name in sorted(off_table):
         hits = re.findall(rf"\b{re.escape(name)}\b", table_side)

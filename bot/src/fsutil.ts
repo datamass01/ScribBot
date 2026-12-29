@@ -26,7 +26,7 @@ export function renameWithRetry(from: string, to: string, opts: { delays?: numbe
 }
 
 /** Write `<file>.tmp`, then rename it over `file`, so readers never see a partial file. */
-export function writeFileAtomic(file: string, data: string, opts: { rename?: typeof fs.renameSync; delays?: number[] } = {}) {
+export function writeFileAtomic(file: string, data: string | Uint8Array, opts: { rename?: typeof fs.renameSync; delays?: number[] } = {}) {
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, data);
   renameWithRetry(tmp, file, opts);

@@ -35,6 +35,22 @@ python .claude/skills/summarize-session/prepare.py 12
 
 `12` is the session number. A folder id (`2026-11-01-6ae0bcc6`) or `latest` (the newest finished session with a transcript) also works.
 
+### Step 1a: confirm roles when more than one GM was recorded (exit code 2)
+
+The bot marks someone as GM when `/scrib gm` says so **or their Foundry user has GM rights**. An assistant GM who plays a character is therefore recorded as a second GM: every line they speak reads as narration, and their character has no player and no class or level. When the recordings mark more than one person as GM (ScribBot aside), `prepare.py` prints `ROLES TO CONFIRM` with a suggestion for each, saves the same to `story/roles.md`, and stops with exit code 2. The suggestion is the character the campaign maps their Discord account to (`/scrib map`, else the recording's own, else the character their Foundry user owns), and `GM` for someone with none.
+
+**Ask the user, as for nicknames.** In Claude Code, use AskUserQuestion with one question per person: the suggestion marked "(Recommended)", then "GM", then the other characters. Then re-run with the answers:
+
+```sh
+python .claude/skills/summarize-session/prepare.py 13 --role "Dungeon Dave=GM" --role "Winterfox=Alessandra Deiana"
+```
+
+- NAME is the person's Discord name as printed (or their Discord ID). WHO is `GM` or a character: one that is mapped, or any character sheet in Foundry.
+- **It is asked for every game**, because who runs it can change from one session to the next. The answers are kept beside that game's story, in `story/roles.json`, and used again only when the same game is prepared again. Two people confirmed as `GM` are co-GMs. To change an answer, pass `--role` again.
+- A human in a real terminal is asked directly. `--unconfirmed-ok` takes the suggestions for that run without saving them; the pack says which roles were assumed, and `--json` lists them as `unconfirmedRoles`.
+- **In the Console, the person is asked on the page.** **Write summary** (and **Rewrite summary…**) opens "Who ran session N?" when the recording has more than one GM: a list per person with "Game master" and each character, the suggestion preselected (or what was chosen for this session the last time). The bot passes the answers to `prepare.py` as `--role <Discord ID>=<GM|character>`. `/scrib summarize what:story` in Discord can't ask, so it uses the game's saved answers, else the suggestions.
+- When names need confirming too, both lists are printed in one run, the names with the suggested roles taken as given.
+
 ### Step 1: confirm nicknames with the user (exit code 2)
 
 Players call each other by nicknames that aren't in Discord or Foundry ("Becca" for Rebecca, "Robbie" for Robert), and they mention people who aren't at the table ("told by Morgan"). If such names are left unknown, a real person can end up in the story, and "Becca, I got to hit you" can't be tied to Alessandra. So `prepare.py` finds these names, suggests who each one is, and **stops with exit code 2 without writing the pack**. It prints each name with its evidence lines, the reason for its suggestion, and a ready `--nickname` command. The same details are saved to `story/nicknames.md`.
@@ -55,6 +71,7 @@ python .claude/skills/summarize-session/prepare.py 12 --nickname "Becca=Alessand
 - Answers are saved in `data/nicknames.json` (git-ignored, because it holds real names) and keyed to the player's Discord ID, so each name is asked about **once per campaign**, not once per session. To change an answer, pass `--nickname` again.
 - A human running `prepare.py` in a real terminal is asked each question directly instead (press Enter to accept the suggestion).
 - `--unconfirmed-ok` writes the pack anyway and treats every unconfirmed name as a real person. Use it only when the user says to skip the questions.
+- Not every capitalised word is asked about. A word of one of the campaign's own names (the glossary and Foundry's actors: "Torvald" of "Master Torvald", also as Whisper hears it, "Thorvald") is an NPC, creature or place. A word the transcript also writes in lower case ("The", "Nothing", "City"), a sentence opener ("However", "Remember"), and a title or kind of creature nobody is called to by ("the Lord", "the Dwarf") is an ordinary word. Short forms that are also words ("Will", "Rich") are still asked about.
 
 Confirmed names show up in the pack's "People at the table" table ("Also called"), and every line that uses one is tagged with whose it is, e.g. `{names Becca = Alessandra Deiana's player}`. `verify.py` then fails a story section that contains any of them, and fails any section that names an `absent` person.
 
@@ -70,21 +87,28 @@ Output goes to the session's `story/` folder, `data/campaigns/<world>/sessions/<
 | `summary.story.md` | The story to write: the template (the campaign's `summary-template.md`, else the skill's `template.md`) with the byline, the Foundry character table and the Deeds rows filled in. Created only when it doesn't exist, so re-running `prepare.py` never overwrites a story. To start over, rename or delete it and re-run |
 | `lines.json` | Input for `verify.py` (also holds the Foundry sheet details used, under `actorDetails`) |
 | `prompt-full.md` | The prompt (the campaign's `summary-prompt.md`, else `PROMPT.md`), `pack.md` and the filled-in template in one file, to paste into any chat model |
-| `image-prompt.md` | Written by `verify.py` on `PASS`: the campaign's banner image prompt with the story's title, summary and party filled in |
+| `character-looks.json` | How each player character looks, at most 300 characters each, condensed from the biography on their sheet. The bot writes it; when you write the story yourself, you do (step 3) |
+| `image-prompt.md` | Written by `verify.py` on `PASS`: the campaign's banner image prompt with the story's title, summary and party (and their looks) filled in |
 
 Then write the story:
 
 1. Read the prompt `prepare.py` printed (`prompt …`: the campaign's `summary-prompt.md`, else `PROMPT.md`) and the session's `story/pack.md` in full (`prepare.py` prints where it wrote it).
 2. Fill in every section of the session's `story/summary.story.md`, replacing each `<note>`. Keep the headings and their order exactly as they are.
-3. Verify it:
+3. **Character looks, for the banner.** For each character in `lines.json` → `actorDetails.party` whose `biography` isn't empty, take that one sheet on its own and write how the character looks in at most 300 characters: build, skin, hair, eyes, face, clothing, armor, weapons and gear, distinguishing marks. A paragraph labelled "Appearance" (Pathfinder 2e sheets) is the best source. Use only what the sheet says; leave out the name, backstory, personality and game numbers; write `""` when it says nothing about looks. Put them all in one file, the session's `story/character-looks.json`, and leave alone any entry already there whose sheet hasn't changed:
+
+```json
+{ "characters": { "Sparrow": { "look": "lean, cropped black hair, a scar on her left cheek, grey hooded cloak, twin daggers" } } }
+```
+
+4. Verify it:
 
 ```sh
 python .claude/skills/summarize-session/verify.py data/campaigns/erat/sessions/2026-11-01-6ae0bcc6/story/summary.story.md
 ```
 
-The command exits 0 with `PASS`. It then writes `story/image-prompt.md`: the campaign's image prompt (`image-prompt.md`, else `IMAGE_PROMPT.md`) with the story's title, high level summary and party filled in.
+The command exits 0 with `PASS`. It then writes `story/image-prompt.md`: the campaign's image prompt (`image-prompt.md`, else `IMAGE_PROMPT.md`) with the story's title, high level summary and party filled in, each character followed by their look from `character-looks.json` (a `looks` line says how many it used, and who has a biography but no look yet).
 
-4. **Banner picture (optional).** If you can generate images, or the user wants to, give `story/image-prompt.md` to the image generator, save the picture next to the story as `banner.png`, and add `![Banner](banner.png)` on its own line under the title. Otherwise tell the user the prompt is there. Never send it anywhere without asking: it holds the story's summary. It lists the source line of every verified quote, so a reviewer can check them against the pack. Each `FAIL` names what to fix. `WARN` lines (a quote that reads like a described action, a quote from a mechanics line, an overlong paragraph) are worth fixing but don't fail the run.
+5. **Banner picture (optional).** If you can generate images, or the user wants to, give `story/image-prompt.md` to the image generator, save the picture next to the story as `banner.png`, and add `![Banner](banner.png)` on its own line under the title. Otherwise tell the user the prompt is there. Never send it anywhere without asking: it holds the story's summary. It lists the source line of every verified quote, so a reviewer can check them against the pack. Each `FAIL` names what to fix. `WARN` lines (a quote that reads like a described action, a quote from a mechanics line, an overlong paragraph) are worth fixing but don't fail the run.
 
 **Interrupted game recorded as two sessions** (bot crash, then a new `/scrib start`): pass both, e.g. `prepare.py 12 13` once #13 has stopped (tested on #10 and #11). They're stitched in time order into one story. It inserts a `[RECORDING RESUMED …]` marker (a session already joined with `/scrib merge` gets a `[RECORDING GAP …]` marker from its merge line) and de-duplicates the chat logs, which overlap. The story bridges the gap from what comes before and after and never mentions it; the gap is noted only in "Chronicler's notes" and "At the table".
 
@@ -117,7 +141,7 @@ It **trims rather than drops** when real speech carries an outro ("…a drop off
 
 ## Character and NPC details from Foundry
 
-The ScribBot Foundry module sends, with every roster sync, each character and NPC actor's name, race, sex/gender, age, height, weight, class(es) and levels, and max HP (`foundry-module/scripts/actors.js`; PF1, dnd5e and pf2e sheets, racial hit dice left out, PF1 mythic tiers labelled, a dnd5e NPC with no race gets its creature type). The bot saves them in `data/foundry-actors.json` and, for each recording, in its `recordings/<id>/actors.json`:
+The ScribBot Foundry module sends, with every roster sync, each character and NPC actor's name, race, sex/gender, age, height, weight, class(es) and levels, max HP and biography (`foundry-module/scripts/actors.js`; PF1, dnd5e and pf2e sheets, racial hit dice left out, PF1 mythic tiers labelled, a dnd5e NPC with no race gets its creature type). The bot saves them in `data/foundry-actors.json` and, for each recording, in its `recordings/<id>/actors.json`:
 
 - at `/scrib start` it copies the last sync there;
 - Foundry re-syncs when it hears the session start and again at `/scrib stop`, and every sync while recording replaces the session's copy;
@@ -127,6 +151,7 @@ The ScribBot Foundry module sends, with every roster sync, each character and NP
 
 - "Characters in Session": class and level per character, copied into the template;
 - "Character and NPC details": a table for the party and one for every NPC actor named in the session's speech or chat (by full name, or by a non-title word of it: "Vell" for "Mayor Vell"; at most 40). The writer uses them for descriptions and pronouns and never writes max HP.
+- "Companions and other character sheets": character-type sheets named in the session that no player at the table is mapped to (at most 20). Foundry files an animal companion, familiar or mount as a character, not an NPC, so it is in neither table above. A companion goes in "NPCs in Session" and an unmapped player character in "Characters in Session"; `verify.py` checks either row's race, class(es) and level against the sheet.
 
 If `prepare.py` warns `no class/level from Foundry for …`, or the details table says nothing has been synced, the world is still running an older module: update it, reload Foundry so the GM's client reconnects, then re-run `prepare.py`. Until then the template says "Unknown". Sessions recorded before the update have no `actors.json` and use the world-wide file, which shows the sheets as they are now.
 
@@ -165,5 +190,9 @@ If `prepare.py` warns `no class/level from Foundry for …`, or the details tabl
 | `WARN '<the floater>' names a creature by how it moves` | Use its kind or name, or a variant that keeps the kind ("the beholder", "the floating aberration"). Reported once per stand-in word |
 | `WARN a sentence lists spells` | Tell what the spells did ("floating under the effects of her spells, her eyes searching for invisible creatures") and name at most one, the one that matters |
 | `WARN The story: a N-word paragraph` | It holds more than one beat. Split it where the action turns |
+| `FAIL N letter(s) written as character references` | The writer wrote `&#84;he` for "The" to get a word past a check. Write the plain letters, then fix what the check that objects really names |
+| `FAIL unconfirmed name in the story sections` | Nobody has said whose the name is. Confirm it (step 1) and re-run `prepare.py`, or refer to them by title or role |
+| `ROLES TO CONFIRM` | More than one GM was recorded. Ask the user and pass `--role` (step 1a) |
+| An animal companion's row says "Cat / Unknown" | Copy its race, class and level from the pack's "Companions and other character sheets" table |
 | `FAIL real name in the story sections` for a player | That line is out of character: move it to "At the table", or write it as the character |
 | A real name is in the story but `verify.py` passes | `prepare.py` didn't spot the nickname. Re-run it with `--nickname "<Nick>=<character or absent>"`, then run `verify.py` again. A one-off check also works: `verify.py … --real-name <Nick>` |

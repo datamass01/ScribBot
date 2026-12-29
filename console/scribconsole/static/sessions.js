@@ -495,6 +495,37 @@ async function changeCampaign() {
   refresh();
 }
 
+/**
+ * When the recording marks more than one person as GM (a player whose Foundry user has GM rights is
+ * one), asks what each of them was in this session before its summary is written: the GM, or the
+ * player of a character. Suggests the character the campaign maps them to. Asked for every session.
+ * Returns the answers ({discord id: "GM" | character}), false when there is nothing to ask, or null
+ * when cancelled.
+ */
+async function confirmRoles(s) {
+  let info;
+  try {
+    info = await api("GET", `/api/admin/sessions/${encodeURIComponent(s.id)}/roles`);
+  } catch {
+    return false; // an older bot: it writes the summary with the roles it suggests itself
+  }
+  if (!info?.ask) return false;
+  const pick = (g) => g.chosen ?? g.suggest;
+  const r = await openDialog(`<form><h3>Who ran session ${esc(s.number)}?</h3>
+    <p class="muted small" style="margin:0">This recording marks ${info.gms.length} people as GM. The GM's lines are read as narration
+      and the voices of NPCs, a player's as their character, so the summary needs to know which is which.</p>
+    ${info.gms.map((g, i) => `<label class="field"><span>${esc(g.displayName)}</span>
+      <select name="role${i}" required>
+        <option value="GM" ${pick(g) === "GM" ? "selected" : ""}>Game master${g.suggest === "GM" ? " (suggested)" : ""}</option>
+        ${info.characters.map((c) => `<option value="${esc(c)}" ${pick(g) === c ? "selected" : ""}>Plays ${esc(c)}${g.suggest === c ? " (suggested)" : ""}</option>`).join("")}
+      </select>
+      <small class="muted">Suggested: ${g.suggest === "GM" ? "game master" : esc(g.suggest)}, ${esc(g.reason)}.${
+        g.chosen ? " Shown as you set it last time." : ""}</small></label>`).join("")}
+    <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Write summary</button></div></form>`);
+  if (!r) return null;
+  return Object.fromEntries(info.gms.map((g, i) => [g.discordId, r.data[`role${i}`]]));
+}
+
 /** ScribBot writes the session's summary in the background; the session shows "Writing summary" meanwhile. */
 async function writeStory(s) {
   if (s.hasStory) {
@@ -504,7 +535,9 @@ async function writeStory(s) {
         ? "<p>The version already in Foundry stays there until you approve and post the new one.</p>" : ""}`, { ok: "Rewrite" });
     if (!ok) return;
   }
-  await run(s, "story/write", {}, `Writing session ${s.number}'s summary. This takes a few minutes; you can leave this page.`);
+  const roles = await confirmRoles(s);
+  if (roles === null) return;
+  await run(s, "story/write", roles ? { roles } : {}, `Writing session ${s.number}'s summary. This takes a few minutes; you can leave this page.`);
 }
 
 async function stop(s) {

@@ -45,8 +45,8 @@ function fakeSessions() {
       calls.push(`discord ${s.id} ${what} ${channelId ?? "-"}`);
       return { channelId: channelId ?? "t1", channelName: "table" };
     },
-    writeStoryFromConsole: async (s: SessionRow) => {
-      calls.push(`story ${s.id}`);
+    writeStoryFromConsole: async (s: SessionRow, roles?: Record<string, string>) => {
+      calls.push(`story ${s.id}${roles ? ` ${JSON.stringify(roles)}` : ""}`);
     },
     reviseFromConsole: async (s: SessionRow, feedback: string) => {
       calls.push(`revise ${s.id} ${feedback}`);
@@ -191,6 +191,10 @@ describe("Console admin API", () => {
     expect((await call("POST", `/admin/sessions/${a.id}/story/write`, {})).status).toBe(200);
     expect((await call("POST", `/admin/sessions/${b.id}/merge`, { into: a.id })).body).toEqual({ ok: true, message: "merged" });
     expect(sessions.calls).toEqual([`process ${a.id} retranscribe`, `summarize ${a.id}`, `story ${a.id}`, `merge ${b.id} into ${a.id}`]);
+    // More than one GM recorded: the Console asks who each one is, and sends the answers with the request.
+    expect((await call("GET", `/admin/sessions/${a.id}/roles`)).body).toMatchObject({ ask: false, gms: [] });
+    expect((await call("POST", `/admin/sessions/${a.id}/story/write`, { roles: { "111111": "GM" } })).status).toBe(200);
+    expect(sessions.calls.at(-1)).toBe(`story ${a.id} {"111111":"GM"}`);
   });
 
   it("returns a refusal as a message and keeps serving (nothing escapes into the bot)", async () => {

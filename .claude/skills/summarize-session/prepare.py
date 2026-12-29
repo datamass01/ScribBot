@@ -677,6 +677,152 @@ def people(sessions: list[dict], db) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- roles
+
+# A recording can mark two people as GM: a player whose Foundry user has GM rights (an
+# assistant GM) is one, even with a character mapped. Every line they speak is then read as
+# narration and their character has no player. Who is who is confirmed by the user for each
+# game (who runs it can change from one to the next) and kept beside its story, in
+# story/roles.json: {discord id: role}.
+ROLES_NAME = "roles.json"
+BOT_IDS, BOT_NAMES = {"scribbot"}, {"scribbot"}
+GM_ROLE = "GM"
+
+
+def load_roles(out: Path) -> dict:
+    try:
+        data = json.loads((out / ROLES_NAME).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_roles(out: Path, data: dict) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / (ROLES_NAME + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(out / ROLES_NAME)
+
+
+def recorded_gms(sessions: list[dict]) -> list[dict]:
+    """Everyone the recordings mark as GM, ScribBot aside, each with how many lines they spoke."""
+    spoken = Counter(l.discord_id for s in sessions for l in s["lines"])
+    out: dict[str, dict] = {}
+    for s in sessions:
+        for p in s["participants"]:
+            did = p["discordId"]
+            if p.get("isGm") and did not in BOT_IDS and p["displayName"].strip().lower() not in BOT_NAMES:
+                out.setdefault(did, {"discordId": did, "displayName": p["displayName"],
+                                     "character": p.get("character"), "lines": spoken[did]})
+    return list(out.values())
+
+
+def roster_characters(db) -> dict[str, str]:
+    """{discord id: the character their Foundry user owns}, from the last roster sync."""
+    if db is None:
+        return {}
+    try:
+        return {d: a for d, a in db.execute("select discord_id, actor_name from roster "
+                                            "where discord_id is not null and actor_name is not null")}
+    except sqlite3.Error:
+        return {}
+
+
+def role_candidates(gms: list[dict], roles: dict, mapped: dict, plays: dict[str, str]) -> list[dict]:
+    """The GMs whose role still needs confirming: asked only while more than one is left, with a
+    suggestion from the campaign's Discord-to-character mapping."""
+    left = [g for g in gms if roles.get(g["discordId"], {}).get("is") != "player"]
+    if len(left) < 2:
+        return []
+    out = []
+    for g in left:
+        did = g["discordId"]
+        if did in roles:
+            continue
+        if mapped.get(did, (None, False))[0]:
+            char, why = mapped[did][0], "mapped to this character in the campaign (/scrib map)"
+        elif g["character"]:
+            char, why = g["character"], "the recording has this character for them"
+        elif plays.get(did):
+            char, why = plays[did], "their Foundry user owns this character"
+        else:
+            char, why = None, "no character is mapped to them"
+        out.append({**g, "suggest": char or GM_ROLE, "reason": why})
+    return out
+
+
+def resolve_role(spec: str, gms: list[dict], characters: dict[str, str]) -> tuple[str, dict] | None:
+    """--role "Discord name=WHO" as (discord id, role). WHO is GM or a character's name."""
+    name, sep, who = spec.partition("=")
+    name, who = name.strip().lower(), who.strip()
+    g = next((g for g in gms if name in (g["discordId"], g["displayName"].lower())), None)
+    if not sep or g is None or not who:
+        return None
+    if who.lower() in ("gm", "dm", "the gm"):
+        return g["discordId"], {"is": GM_ROLE, "character": None, "displayName": g["displayName"]}
+    char = characters.get(who.lower())
+    return (g["discordId"], {"is": "player", "character": char, "displayName": g["displayName"]}) if char else None
+
+
+def apply_roles(sessions: list[dict], roles: dict) -> None:
+    """Relabel the people whose role was confirmed (or assumed), in the participants and on every line."""
+    for s in sessions:
+        for p in s["participants"]:
+            r = roles.get(p["discordId"])
+            if r:
+                p["isGm"] = r["is"] == GM_ROLE
+                p["character"] = None if p["isGm"] else r["character"]
+        for l in s["lines"]:
+            r = roles.get(l.discord_id)
+            if r:
+                l.is_gm = r["is"] == GM_ROLE
+                l.speaker = GM_ROLE if l.is_gm else r["character"]
+
+
+def role_text(c: dict) -> str:
+    return "the GM" if c["suggest"] == GM_ROLE else f"{c['suggest']}'s player"
+
+
+def report_roles(cands: list[dict], out: Path) -> None:
+    """Print (and save as roles.md) whose role needs confirming, with a ready command."""
+    flags = " ".join(f'--role "{c["displayName"]}={c["suggest"]}"' for c in cands)
+    md = ["# Roles to confirm", "",
+          "The recording marks more than one person as GM. Confirm who runs the game and who plays a character,",
+          "then run prepare.py again with the --role flags. Answers are kept for this game, in story/roles.json.", ""]
+    print(f"ROLES TO CONFIRM ({len(cands)}): more than one GM was recorded. Ask the user who each one is.")
+    for c in cands:
+        md += [f"## {c['displayName']} ({c['lines']} lines)", "", f"- Suggested: **{c['suggest']}** ({c['reason']})", ""]
+        print(f"\n  {c['displayName']}  ({c['lines']} lines)  suggested: {c['suggest']}  ({c['reason']})")
+    md += ["## Answers", "", "WHO is `GM` or a character's name.", "", "If every suggestion is right:", "", "```", flags, "```", ""]
+    (out / "roles.md").write_text("\n".join(md), encoding="utf-8")
+    print("\n  WHO is 'GM' or a character's name.")
+    print(f"  If every suggestion is right, re-run with:\n  {flags}")
+    print(f"  Details: {out / 'roles.md'}")
+
+
+def ask_roles_in_terminal(cands: list[dict], gms: list[dict], characters: dict[str, str]) -> dict:
+    """When a human runs this in a terminal, ask about each GM right here."""
+    answers = {}
+    print(f"\nThe recording marks {len(gms)} people as GM: " + ", ".join(g["displayName"] for g in gms) + ".")
+    for c in cands:
+        print(f"\nWhat is {c['displayName']}'s role? ({c['lines']} lines spoken)")
+        print(f"  Enter) {c['suggest']}  <- suggested: {c['reason']}")
+        print("  g) the GM\n  or type a character's name\n  s) skip for now")
+        while True:
+            try:
+                ans = input("> ").strip()
+            except EOFError:
+                return answers
+            if ans.lower() == "s":
+                break
+            got = resolve_role(f"{c['discordId']}={GM_ROLE if ans.lower() == 'g' else ans or c['suggest']}", gms, characters)
+            if got:
+                answers[got[0]] = got[1]
+                break
+            print("  Not a character I know. Type g, s, or one of: " + ", ".join(sorted(set(characters.values()))))
+    return answers
+
+
 # ---------------------------------------------------------------- nicknames
 
 NICKNAMES_FILE = DATA / "nicknames.json"
@@ -700,6 +846,13 @@ alright all right sure wait right good great nice cool fine god jesus man dude g
 what why who how where when which that this there here these those it it's its he she they we you your my me us
 let let's thanks thank please sorry hello hi bye look see go come yo whoa wow damn shit fuck fucking hell lol
 also actually anyway maybe just really very not never always one two three four five six seven eight nine ten
+foundry discord scribbot roll20 zoom
+the a an some any every each either neither both many much more most few several other another such same own only even
+too again already almost quite rather pretty still yet though although because since while if unless until once after
+before during something nothing anything everything someone anyone everyone nobody somebody everybody somewhere
+however otherwise instead besides meanwhile perhaps first second third next last finally basically honestly technically
+generally apparently clearly obviously hopefully unfortunately fortunately seriously literally probably possibly
+certainly definitely exactly absolutely surely truly slowly quickly suddenly remember question say tell guess suppose
 """.split())
 
 
@@ -718,6 +871,23 @@ def soundex(word: str) -> str:
         if ch not in "hw":
             last = c
     return (out + "000")[:4]
+
+
+def sound(word: str) -> str:
+    """soundex, with every leading vowel alike: "Enderan" is how Whisper hears "Indiran"."""
+    code = soundex(word)
+    return ("a" + code[1:]) if code[:1] in set("aeiouy") else code
+
+
+def plain(word: str) -> str:
+    return re.sub(r"[^a-z]", "", word.lower())
+
+
+def world_words(names: set[str]) -> tuple[set[str], set[str]]:
+    """Every word of the campaign's own names (the glossary and Foundry's actors), and how the
+    longer ones sound: "Torvald" of "Master Torvald" is an NPC even when Whisper writes "Thorvald"."""
+    words = {plain(w) for n in names for w in re.findall(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", n)} - {""}
+    return words, {sound(w) for w in words if len(w) >= 5}
 
 
 # Spell lists and Whisper fragments are full of "Word, Word," so a capitalised word
@@ -763,18 +933,26 @@ def resolve_owner(value: str, folks: list[dict]) -> dict | None:
     return None
 
 
+COMMON_WORD_USES = 2
+
+
 def find_nickname_candidates(lines: list[Line], folks: list[dict], glossary_names: set[str], known: set[str]):
     """Names that look like a real person being addressed or mentioned, with a guess at who."""
     by_id = {p["discordId"]: p for p in folks}
     words_of_chars = {w.lower() for p in folks for w in (p["character"] or "").split()}
     found: dict[str, dict] = {}
     kept = [l for l in lines if not l.drop]
+    world, world_sounds = world_words(glossary_names)
+    # How often each word is written in lower case: "the" thousands of times, "tony" never.
+    lower = Counter(w for l in kept for w in re.findall(r"(?<![\w'’])[a-z]+(?![\w'’])", l.text))
     for i, l in enumerate(kept):
         text = l.text
         for m in CAP.finditer(text):
             name, before, after = m.group(0), text[:m.start()], text[m.end():]
             low = name.lower()
             if low in NOT_NAMES or low in words_of_chars or low in glossary_names or name in known or len(name) < 2:
+                continue
+            if plain(name) in world or (len(name) >= 5 and sound(name) in world_sounds):   # an NPC, a creature, a place
                 continue
             if len(name) > 9:   # full real names come from Discord/Foundry; long ones here are mishearings ("Fortnegates")
                 continue
@@ -840,6 +1018,15 @@ def find_nickname_candidates(lines: list[Line], folks: list[dict], glossary_name
     # person cue ("told by X", "is X here?"), or mentioned mid-sentence at least twice
     # with a verb after it once. A lone capitalised word is usually a spell or a mishearing.
     keep = [c for c in found.values() if c["addressed"] or c["strong"] or (c["weak"] and c["count"] >= 2)]
+    # An ordinary word that Whisper capitalised ("The Skeleton Nods", "Nothing was hashed out") is
+    # written in lower case elsewhere, and a title or a kind of creature nobody is called by
+    # ("the Lord", "the Dwarf") is no one's name. Short forms that are also words ("Will", "Rich") stay.
+    def ordinary(c):
+        low = c["name"].lower()
+        if low in SHORT_TO_FULL or low in DIMINUTIVES:
+            return False
+        return lower[low] >= COMMON_WORD_USES or (not c["addressed"] and (low in TITLES or low in layout.GENERIC_NAME_WORDS))
+    keep = [c for c in keep if not ordinary(c)]
     return sorted(keep, key=lambda c: -c["count"])
 
 
@@ -942,8 +1129,13 @@ def main():
                     help="confirm who a name used at the table belongs to; saved in data/nicknames.json. "
                          "WHO is a character, GM, a player's name, 'absent' (a real person not at the table) or "
                          "'not-a-person'. Repeatable, e.g. --nickname \"Becca=Alessandra Deiana\"")
+    ap.add_argument("--role", action="append", default=[], metavar="NAME=WHO",
+                    help="when the recording marks more than one person as GM: say what each one is; kept for this "
+                         "game in story/roles.json. NAME is their Discord name or ID, WHO is GM or the character they play. "
+                         "Repeatable, e.g. --role \"Winterfox=Alessandra Deiana\"")
     ap.add_argument("--unconfirmed-ok", action="store_true",
-                    help="write the pack even if some names are unconfirmed (they are then treated as real people)")
+                    help="write the pack even if some names or roles are unconfirmed (the names are then treated as "
+                         "real people, and the roles are taken from the campaign's mapping)")
     ap.add_argument("--style", choices=["fantasy", "sci-fi"], default="fantasy",
                     help="voice of the story: high fantasy (default), or science fiction, which allows technical language")
     ap.add_argument("--json", action="store_true",
@@ -979,6 +1171,32 @@ def main():
             pass
     sessions = [load_session(sid, row, mapped) for sid, row in resolved]
     sessions.sort(key=lambda s: s["start_ms"])
+    actors, actors_source = foundry_actors([s["id"] for s in sessions])
+
+    # More than one GM recorded: who runs the game and who plays a character is the user's to say.
+    out = args.out or (game_folder(sessions[0]["id"]) / "story")
+    gms = recorded_gms(sessions)
+    plays = roster_characters(db)
+    playable = {c.lower(): c for c in [a["name"] for a in actors if a.get("type") == "character" and a.get("name")]
+                + [c for c, _ in mapped.values() if c] + [g["character"] for g in gms if g["character"]] + list(plays.values())}
+    roles = load_roles(out)
+    saved_roles = json.dumps(roles, sort_keys=True)
+    bad = [spec for spec in args.role if resolve_role(spec, gms, playable) is None]
+    if bad:
+        sys.exit("Could not read --role " + ", ".join(repr(b) for b in bad) + ". Use NAME=WHO, where NAME is one of: "
+                 + (", ".join(repr(g["displayName"]) for g in gms) or "(nobody is marked as GM)")
+                 + ", and WHO is 'GM' or one of: " + ", ".join(repr(c) for c in sorted(set(playable.values()))) + ".")
+    roles.update(dict(resolve_role(spec, gms, playable) for spec in args.role))
+    role_cands = role_candidates(gms, roles, mapped, plays)
+    if role_cands and sys.stdin.isatty() and sys.stdout.isatty() and not args.unconfirmed_ok:
+        roles.update(ask_roles_in_terminal(role_cands, gms, playable))
+        role_cands = role_candidates(gms, roles, mapped, plays)
+    if json.dumps(roles, sort_keys=True) != saved_roles:
+        save_roles(out, roles)
+    # What nobody has confirmed is taken from the suggestion for this run, and never saved.
+    apply_roles(sessions, {**roles, **{c["discordId"]: {"is": GM_ROLE if c["suggest"] == GM_ROLE else "player",
+                                                        "character": None if c["suggest"] == GM_ROLE else c["suggest"]}
+                                       for c in role_cands}})
     # Back-to-back sessions export overlapping chat logs. Keep each message and combat
     # once, from the latest export (a combat there has the most rounds).
     seen_msg, seen_combat = set(), set()
@@ -1060,7 +1278,6 @@ def main():
     people_rows = [f"| {'GM (narrator and every NPC)' if p['isGm'] else (p['character'] or '(unmapped)')} | "
                    f"{'the GM' if p['isGm'] else p['displayName']} | {p['displayName']} | "
                    f"{p['foundryUser'] or '-'} | {', '.join(p['nicknames']) or '-'} |" for p in folks]
-    actors, actors_source = foundry_actors([s["id"] for s in sessions])
     sheets = foundry_sheets(actors)
     char_rows = [{"character": p["character"], "player": p["displayName"], **sheets.get(p["character"], {"classes": [], "level": None})}
                  for p in folks if not p["isGm"] and p["character"]]
@@ -1078,12 +1295,20 @@ def main():
     pc_details = sorted((a for a in actors if a.get("name") in party), key=lambda a: a["name"])
     npc_details = sorted((a for a in actors if a.get("name") and a["name"] not in party and a.get("type") != "character"
                           and has_details(a) and mentioned(a["name"], said)), key=lambda a: a["name"])[:40]
+    # Character sheets nobody at the table is mapped to: an animal companion, a familiar, or a
+    # character whose player has no mapping. Foundry files them with the party, not with the NPCs.
+    other_details = sorted((a for a in actors if a.get("name") and a["name"] not in party and a.get("type") == "character"
+                            and has_details(a) and mentioned(a["name"], said)), key=lambda a: a["name"])[:20]
 
     first = sessions[0]
-    out = args.out or (game_folder(first["id"]) / "story")
     (out / "chunks").mkdir(parents=True, exist_ok=True)
-    if cands and not args.unconfirmed_ok:
-        report_unconfirmed(cands, folks, out)
+    if (cands or role_cands) and not args.unconfirmed_ok:
+        if role_cands:
+            report_roles(role_cands, out)
+        if cands:
+            if role_cands:
+                print("\n(the suggestions below take the suggested roles as given)\n")
+            report_unconfirmed(cands, folks, out)
         sys.exit(2)
     for old in (out / "chunks").glob("*.md"):
         old.unlink()
@@ -1148,6 +1373,8 @@ def main():
         "",
         *([f"Real people mentioned who are not at the table: {', '.join(sorted(absent))}. Leave them, and whatever was said about them, out of every section.", ""] if absent else []),
         *([f"Names not yet confirmed (treat as real people): {', '.join(c['name'] for c in cands)}.", ""] if cands else []),
+        *(["The recording marks more than one person as GM. Roles taken from the campaign's mapping, not yet confirmed: "
+           + "; ".join(f"{c['displayName']} is {role_text(c)}" for c in role_cands) + ".", ""] if role_cands else []),
         "Names in the right four columns are real people. Never use them in the story sections. Out-of-character notes "
         "(\"At the table\") refer to a player by the \"Player (out of character)\" name. "
         "People not at the table appear nowhere. A line tagged `names X = Y's player` "
@@ -1174,6 +1401,14 @@ def main():
         "",
         *(details_table(npc_details) if npc_details else ["(none of the NPCs in Foundry are named in this session)"]),
         "",
+        *(["### Companions and other character sheets named this session",
+           "",
+           "Character sheets no player at the table is mapped to. An animal companion, familiar or mount goes in "
+           "\"NPCs in Session\"; a player character goes in \"Characters in Session\" with the player "
+           f"\"{layout.UNKNOWN}\". Either way, copy the race, class(es) and level from here.",
+           "",
+           *details_table(other_details),
+           ""] if other_details else []),
         "## Style",
         "",
         *style_lines,
@@ -1242,12 +1477,13 @@ def main():
         "realNames": sorted(real_names),
         "playerNames": sorted(player_names),
         "offTableNames": sorted(real_names - player_names),
+        "unconfirmedNames": [c["name"] for c in cands],
         "style": args.style,
         "campaignFolder": campaign,
         "gameSystem": sysinfo and {**sysinfo, "name": sysname},
         "spellsUsed": [p["name"] for p in powers if p["kind"] == "spell"],
         "characterRows": char_rows,
-        "actorDetails": {"source": actors_source, "party": pc_details, "npcs": npc_details},
+        "actorDetails": {"source": actors_source, "party": pc_details, "npcs": npc_details, "others": other_details},
         "lines": [{"id": l.id, "t": fmt(l.t), "speaker": l.speaker, "discordId": l.discord_id, "text": l.text, "dropped": l.drop,
                    "tags": l.tags}
                   for l in all_lines],
@@ -1277,6 +1513,8 @@ def main():
             "lines": str(out / "lines.json"), "packBytes": size, "chunks": len(chunks),
             "prompt": prompt, "promptPath": str(prompt_path), "template": tmpl, "templatePath": str(template_path),
             "unconfirmed": [c["name"] for c in cands], "noSheet": no_sheet,
+            "unconfirmedRoles": [{"discordId": c["discordId"], "displayName": c["displayName"], "role": c["suggest"],
+                                  "reason": c["reason"]} for c in role_cands],
         }, ensure_ascii=False))
         return
     print(f"sessions   {numbers}")
@@ -1292,7 +1530,8 @@ def main():
         print("story      summary.story.md already exists and was left as it is; rename or delete it "
               f"to start a fresh one from {template_path}")
     print(f"prompt     {prompt_path} (the writer's instructions, at the top of prompt-full.md)")
-    print(f"actors     {len(pc_details)} party, {len(npc_details)} NPC sheet(s) from {actors_source}")
+    print(f"actors     {len(pc_details)} party, {len(npc_details)} NPC, {len(other_details)} companion or other character "
+          f"sheet(s) from {actors_source}")
     if no_sheet:
         print(f"WARN       no class/level from Foundry for {', '.join(no_sheet)}: update the ScribBot module in Foundry "
               "and let the GM's client reconnect (or edit a sheet) so the roster re-syncs, then re-run")

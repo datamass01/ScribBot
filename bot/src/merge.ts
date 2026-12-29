@@ -143,6 +143,7 @@ export function mergeSessions(
     }
   }
   for (const f of [pb.transcriptJson, pb.transcriptMd, pb.chatlog, pb.actors]) fs.rmSync(f, { force: true });
+  fs.rmSync(pb.avatars, { recursive: true, force: true });
   removeIfEmpty(path.join(pb.dir, "recordings"), pb.dir);
   removeIfEmpty(pb.dir, path.dirname(pb.dir));
 
