@@ -6,8 +6,9 @@ ScribBot records your tabletop RPG sessions on Discord, transcribes them locally
 Discord voice ──► bot/ (Node)  ── one WAV per speech burst per speaker + timeline.json
                     │ HTTP+WS :7420
                     ├──► worker/ (Python, Cactus Whistle on the CPU) ──► transcript.json / .md
-                    ├──► summarizer (Claude / Grok / OpenAI-compatible / Codex / Antigravity / Claude Code / Grok CLI) ──► summary.json / .md
-                    └◄─► foundry-module/ (bridge user's browser): roster in, chat+combat log in, journal out
+                    ├──► summarizer (Claude / Grok / OpenAI-compatible / Codex / Antigravity / Claude Code / Grok CLI) ──► story/summary.story.md, summary.json / .md
+                    ├◄─► foundry-module/ (bridge user's browser): roster in, chat+combat log in, journal out (after review)
+                    └◄── console/ (optional, :7422): sessions, campaigns, review, settings
 ```
 
 Discord sends each person's audio as a separate stream, so ScribBot always knows exactly who is speaking. No speaker diarization is needed.
@@ -20,15 +21,43 @@ Sessions are filed by campaign (normally one per Foundry world; the Console's **
 |---|---|
 | `transcript.md` / `.json` | `[00:12:31] Thorin (Alice): Stand aside or taste my axe!` The Markdown is self-contained (what it is, how it was transcribed, who plays whom), so you can hand it to any LLM yourself |
 | `chatlog.json` | Foundry chat, dice rolls and combats during the session |
-| `summary.md` / `.json` | Title, recap, scenes, combats, verified quotes, character highlights, NPCs, loot, open threads |
-| `story/` | The story write-up, if you made one (below) |
+| `story/` | The story write-up (`summary.story.md`), which the Console calls the **Summary**: written by the Console's **Write summary** button or `/scrib summarize what:story` (see [Story summaries](#story-summaries-with-any-llm-agent-skill)). Also its banner picture, the evidence it was written from and the last check |
+| `summary.md` / `.json` | The structured summary, written by `/scrib summarize` or automatically with `AUTO_SUMMARIZE=true`: title, recap, scenes, combats, verified quotes, character highlights, NPCs, loot, open threads |
+| `actors.json`, `avatars/` | The characters and NPCs as their Foundry sheets were during the game, and the player characters' portraits |
 | `recordings/<id>/` | Each Discord recording's raw material: who spoke when, the clips (deleted once transcribed, by default) and its own transcript. A game split by a restart and merged has two |
 
 Sessions recorded before this layout are in `data/sessions/<id>/`. Move them with the Console (**System → Maintenance → Update folder layout**) or `cd bot && npm run migrate-layout` (a dry run; add `-- --apply` with the bot stopped). Everything is backed up to `data/backups/` first.
 
-Quotes are checked against the transcript. Any quote the model cannot match to words someone actually said is dropped (and listed in `droppedQuotes`).
+**Two write-ups, for now.** The story is the one to use: it reads better, and it's the only one the Console shows, reviews and posts. The structured summary is the older format and is still what `AUTO_SUMMARIZE=true` and a plain `/scrib summarize` write; it's read in its files, approved with `/scrib approve` and corrected with `/scrib revise` from Discord. The plan is for the story to replace it everywhere (`docs/design.md` §8.3).
+
+Quotes are checked against the transcript. In a structured summary, any quote the model cannot match to words someone actually said is dropped (and listed in `droppedQuotes`); in a story, `verify.py` reports it.
 
 ## Setup
+
+### What you need
+
+| | Required | Notes |
+|---|---|---|
+| **Computer** | Windows 10/11, macOS or Linux, on during the game | Everything runs on one machine, normally the GM's. No GPU is needed; an NVIDIA GPU is optional, for Whisper |
+| **Node.js** | 22.12 or newer | Runs the bot |
+| **Python** | 3.10 or newer, with `venv` | Runs the transcription worker and the Console. On Debian/Ubuntu `venv` is the separate `python3-venv` package |
+| **Build tools** | Linux: `make` and a C++ compiler; macOS: the Xcode Command Line Tools; Windows: the Visual Studio C++ build tools | npm runs `node-gyp` for the bot's SQLite package |
+| **Git** | any recent version | To download ScribBot and update it |
+| **Discord** | A server where you may add a bot, and a free application from the Developer Portal (step 1) | |
+| **An LLM** | One of: an API key (Anthropic, xAI, Google, OpenAI and others), a signed-in CLI (Codex, Antigravity, Claude Code, Grok), or a local model such as Ollama | Only for write-ups. Recording and transcripts work without one. See [LLM providers](#llm-providers) |
+| **FoundryVTT** | v12 or v13, optional | For character names, dice and combat logs, and the journal import. Without it you still get transcripts and write-ups |
+| **Disk** | A few hundred MB for the packages, or about 2.5 GB with Whisper and the NVIDIA libraries; plus 17 MB for the Whistle model, or about 3 GB for Whisper large-v3 | Audio is deleted once transcribed, by default |
+
+### Get the code
+
+```sh
+git clone https://github.com/datamass01/ScribBot.git
+cd ScribBot
+```
+
+To update later: stop ScribBot, run `git pull`, then run the install script again (it refreshes the packages and keeps your `.env`, `data/` and `campaign/` files, which git ignores). If the Foundry module changed, update **ScribBot Bridge** in Foundry too and restart the bot.
+
+### Install
 
 **Quick install.** One script sets up steps 3 and 4 (the worker's venv and the bot's packages) and creates `.env` from the template if you don't have one. It's safe to run again.
 ```sh
@@ -70,7 +99,7 @@ py -3.13 -m venv .venv
 ```
 `WHISPER_DEVICE` picks `cuda` or `cpu`; precision defaults to float16 on CUDA and int8 on CPU (`WHISPER_COMPUTE_TYPE` overrides it). On an RTX GPU a clip transcribes several times faster than real time; on a CPU, large-v3 runs at roughly real time, so a busy table may build a queue that catches up after `/scrib stop`. Glossary names are passed to Whisper as hotwords. The worker loads the model at startup and `/status` warns if that fails (for example, `cuda` without an NVIDIA GPU). Switching engines takes a worker restart.
 
-**Short clips.** Most clips are one or two seconds long. With Whisper, each clip is first checked for speech on the CPU (Silero VAD, `WHISPER_VAD`). Clips without speech never reach the model. On near-silence, Whisper used to loop for up to a minute per clip and write things like "Thanks for watching!" or the hotword list. At most `WHISPER_MAX_HOTWORDS` (30) hotwords are sent, and none for clips under `WHISPER_HOTWORDS_MIN_SECONDS` (1.5 s). Decoding retries are bounded. On real session clips this went from about 2.5 to about 300 clips per minute, with identical text on real speech.
+**Short clips.** Most clips are one or two seconds long. With Whisper, each clip is first checked for speech on the CPU (Silero VAD, `WHISPER_VAD`). Clips without speech never reach the model. On near-silence, Whisper used to loop for up to a minute per clip and write things like "Thanks for watching!" or the hotword list. At most `WHISPER_MAX_HOTWORDS` (30) hotwords are sent, and none for clips under `WHISPER_HOTWORDS_MIN_SECONDS` (1.5 s). Decoding retries are bounded. Measured live on one table (`docs/assessment/01`): the worker went from about 4–5 clips per minute, far behind the roughly 27 a minute being recorded, to keeping up with an empty queue at 0.14 s per clip on average, with about half the clips skipped before the model. The two figures come from different sessions, not a controlled benchmark on the same audio.
 
 **Pause, resume and restarts.** Hold transcription (the current clip finishes), for example while a game needs the GPU:
 
@@ -125,6 +154,8 @@ With a person's browser as the bridge, the module talks to the bot from that bro
 
 **Character and NPC details.** With each roster sync the module sends every character and NPC actor's race, sex/gender, age, height, weight, class(es) and levels, and max HP, read from PF1, dnd5e or pf2e sheets. The bot keeps the latest in `data/foundry-actors.json`, and a copy with each recording (`recordings/<id>/actors.json`, and the session's `actors.json`): it seeds the copy at `/scrib start`, and Foundry re-syncs on session start, on sheet changes during play and at `/scrib stop`. The story skill uses that copy for the character table, descriptions and pronouns.
 
+To bring a past session's biographies and portraits up to date with Foundry as it is now, run `cd bot && npx tsx scripts/refresh-actors.ts <session id>` (`--dry-run` to see what would change). It logs in as the bridge user, so run it while the bot isn't joined to Foundry, and it changes nothing but that session's `actors.json` and `avatars/`.
+
 **Biographies and portraits** (ScribBot Bridge 0.10.0). The same sync sends each character's and NPC's biography as plain text (paragraphs kept, GM-only secret blocks left out, at most 20,000 characters) and the path of its portrait, saved in `actors.json` as `biography` and `img`. While a session is recording, the module also uploads the portrait image of each player character (actors of type `character`, and any actor assigned to a Foundry user), and the bot saves it in the session's `avatars/` folder, named in `actors.json` as `avatar`. NPCs keep only the path. An image on another site that doesn't allow cross-origin reads, or one over 8 MB, is skipped, and the browser console says which. Update the module and restart the bot together; an older module or bot leaves these fields empty.
 
 ## The Console
@@ -173,15 +204,16 @@ The bot writes `data/logs/bot-YYYY-MM-DD.log` and the worker `data/logs/worker-Y
 | Command | What it does |
 |---|---|
 | `/scrib start` | Joins your voice channel, posts a recording notice, and lists who is mapped to which character |
-| `/scrib stop` | Stops recording. The Foundry module uploads the chat/combat log and the transcript is finished and saved as `transcript.md` in the session's folder. By default that's where it stops: nothing is sent to an LLM. With `AUTO_SUMMARIZE=true`, a summary is also written (the channel is told it's ready, not what it says); it goes to Foundry once it's reviewed (see [Reviewing before Foundry](#reviewing-before-foundry)) |
+| `/scrib stop` | Stops recording. The Foundry module uploads the chat/combat log and the transcript is finished and saved as `transcript.md` in the session's folder. By default that's where it stops: nothing is sent to an LLM. With `AUTO_SUMMARIZE=true`, a structured summary is also written (the channel is told it's ready, not what it says); it goes to Foundry once it's approved with `/scrib approve` (see [Reviewing before Foundry](#reviewing-before-foundry)). The Console doesn't show that summary: its **Write summary** writes the story instead |
 | `/scrib map @user <character>` | Autocompletes from Foundry users/characters, or type any name. Picking a Foundry user also writes the Discord ID into Foundry. Mappings belong to the recording campaign (Console → Campaigns), so the same player can be a different character in each campaign |
+| `/scrib unmap @user` | Removes that player's mapping in the recording campaign, and the Discord ID it wrote into Foundry |
 | `/scrib gm @user` | Marks the GM: their speech is treated as narration and NPC voices |
 | `/scrib mappings`, `/scrib status`, `/scrib sessions` | Info |
 | `/scrib process [session] [retranscribe]` | Resume after a failure, or redo everything. With no session it picks the latest failed one, else the latest that isn't recording |
-| `/scrib summarize [session] [what]` | Send the session's transcript to the configured LLM and write the summary (or rewrite it, e.g. after editing the campaign's world description). With `what:story`, write the story write-up instead (what the Console calls the summary; the same as its **Write summary** button). The only way a transcript reaches an LLM unless `AUTO_SUMMARIZE=true`. Refuses up front if the LLM setup would fail (e.g. an empty `LLM_MODEL`) |
+| `/scrib summarize [session] [what]` | Send the session's transcript to the configured LLM and write the structured summary (or rewrite it, e.g. after editing the campaign's world description). With `what:story`, write the story write-up instead (what the Console calls the summary; the same as its **Write summary** button). The only way a transcript reaches an LLM unless `AUTO_SUMMARIZE=true`. Refuses up front if the LLM setup would fail (e.g. an empty `LLM_MODEL`) |
 | `/scrib story [session]` | Import the session's story write-up (from the `summarize-session` skill) into Foundry as a journal entry, once it's approved. Default: the latest session with a story |
 | `/scrib approve [session] [what]` | Approve the session's summary (or `what:story`) as it is now and send it to Foundry. Review it in the Console first (or have the Console post it to Discord). Default: the latest session awaiting review. Needs the GM mapping (`/scrib gm`) or Manage Server |
-| `/scrib revise feedback:<text> [session]` | Ask the LLM to correct the summary, e.g. `feedback:The innkeeper is Brannoc, not Brandon`. The new version is posted and needs approving. GM or Manage Server |
+| `/scrib revise feedback:<text> [session]` | Ask the LLM to correct the structured summary, e.g. `feedback:The innkeeper is Brannoc, not Brandon`. The channel is told it was revised, and the new version needs approving. GM or Manage Server |
 | `/scrib merge a:<N> b:<M>` | Fold session M (the continuation after a crash or restart) into session N, so the game gets one transcript and one summary. Needs Manage Server. Then run `/scrib summarize session:N` |
 
 Each of these is also on the Console's **Sessions** tab.
@@ -192,13 +224,12 @@ Each of these is also on the Console's **Sessions** tab.
 
 With `REVIEW_BEFORE_FOUNDRY=true` (the default), nothing reaches the Foundry journal until someone has looked at it. When a new summary is written, the session's text channel is told it's ready and waiting for review (never its text), and it's held; Foundry's **Import ScribBot Session** dialog lists it as "awaiting review" and the bot won't hand it over. The same goes for story write-ups.
 
-In the Console, the session shows **Review needed** with a **Review summary** button (on its row, in **Continue where you left off**, and on its page), and **Needs attention** lists it. The review screen shows the summary or story as Foundry's journal will: the entry's name, one page per section, character names as actor links, built by the Foundry module's own page code. Next to it:
+In the Console, a session with a story to review shows **Review needed** with a **Review summary** button (on its row, in **Continue where you left off**, and on its page), and **Needs attention** lists it. The review screen shows the story as Foundry's journal will: the entry's name, one page per section, the banner picture, character names as actor links, built by the Foundry module's own page code. Next to it:
 
-- **Edit** any part: the title, the recap (Markdown), scenes, combats, quotes, character highlights, NPCs, loot and open threads, adding or removing items; a story is edited as Markdown. The preview follows as you type. **Save changes** writes `summary.json` and `summary.md` (or `summary.story.md`). A quote you add or change is kept even if it isn't in the transcript, marked "not in transcript".
-- **Ask the LLM for corrections**: say what's wrong ("Elara cast the sleep spell, not Thorin", "leave out the scene about snacks") and the LLM rewrites the summary from its notes and the current text, your edits included, changing only what you asked. Earlier requests are sent along so they aren't undone, and are listed under the box. `/scrib revise` does the same from Discord.
-- **Approve and post to Foundry** sends the version you're looking at (or **Approve only**, to post later). Anything that changes afterwards, an edit, a revision or a new summary, needs approving again.
+- **Edit** the story as Markdown. The preview follows as you type, and **Save changes** writes `story/summary.story.md`. To have the LLM write it again, use **Rewrite summary…**; the version it replaces is kept in `story/previous/`.
+- **Approve and post to Foundry** sends the version you're looking at (or **Approve only**, to post later). Anything that changes afterwards, an edit or a rewrite, needs approving again.
 
-From Discord, `/scrib approve` approves the current version without the Console. Set `REVIEW_BEFORE_FOUNDRY=false` (Settings → Summaries; no restart needed) to send summaries straight to Foundry as before; the review screen still works for edits.
+The structured summary is reviewed from Discord. `/scrib approve` approves the current version (of the summary, or `what:story`) without the Console, and `/scrib revise` asks the LLM for corrections: say what's wrong ("Elara cast the sleep spell, not Thorin", "leave out the scene about snacks") and it rewrites the summary from its notes and the current text, changing only what you asked. Earlier requests are sent along so they aren't undone. Set `REVIEW_BEFORE_FOUNDRY=false` (Settings → Summaries; no restart needed) to send summaries straight to Foundry as before; the review screen still works for edits.
 
 ### What the bot posts in Discord
 
@@ -253,7 +284,7 @@ If a game still ends up as two sessions (a restart after the resume window, or a
 | `xai` | `grok-4` | `XAI_API_KEY`; `XAI_BASE_URL` for another endpoint |
 | `openai-compatible` | set `LLM_MODEL` | `OPENAI_BASE_URL` + `OPENAI_API_KEY` (OpenAI, Mistral, DeepSeek, Groq, Together, Fireworks, OpenRouter, Ollama, LM Studio, vLLM) |
 | `gemini` | `gemini-3.8-flash` | `GEMINI_API_KEY` (Google AI Studio); `GOOGLE_GEMINI_BASE_URL` for a gateway |
-| `vertex-ai` | `gemini-3.8-flash` | `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` (blank = `global`) with application default credentials (`gcloud auth application-default login`) or a service account file in `GOOGLE_APPLICATION_CREDENTIALS`; or `GEMINI_API_KEY` alone for express mode |
+| `vertex-ai` | `gemini-3.8-flash` | `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` (blank = `global`) with application default credentials (`gcloud auth application-default login`) or a service account file in `GOOGLE_APPLICATION_CREDENTIALS`; or `GEMINI_API_KEY` alone for express mode; `GOOGLE_VERTEX_BASE_URL` for a gateway |
 | `azure-openai` | set `LLM_MODEL` to the deployment name | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` (or an Entra ID `Authorization: Bearer` header in `LLM_HEADERS`); `OPENAI_API_VERSION` (blank = `2024-10-21`) |
 | `bedrock` | set `LLM_MODEL` to a model id or inference profile | `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key), or AWS credentials: `AWS_PROFILE` (keys, SSO, a role) or the default chain; `AWS_REGION`; `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` for a VPC endpoint |
 | `codex` | the model in Codex's own config | the OpenAI Codex CLI signed in with `codex login` (a ChatGPT plan) |
@@ -265,7 +296,7 @@ Providers that speak OpenAI's Chat Completions API (Mistral, DeepSeek, Groq and 
 
 The API settings are freeform, in each API's own terms, so any endpoint, gateway or option it supports works without a ScribBot change. `LLM_MODEL` is any model id the endpoint accepts. Base URLs are the SDKs' own (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, up to `/v1`). `LLM_HEADERS` adds HTTP headers to every request: `Name: value` pairs separated by `;`, or a JSON object, e.g. `HTTP-Referer: https://example.org; X-Title: ScribBot` for OpenRouter, `api-key: <key>` for Azure OpenAI, or a gateway's `Authorization` header (which then stands in for the API key). `LLM_REQUEST_OPTIONS` is a JSON object merged into every request body with the API's own field names: `{"temperature": 0.3}`, `{"max_tokens": 32000}`, `{"max_completion_tokens": 32000, "reasoning_effort": "high"}` for OpenAI reasoning models (ScribBot then leaves out `max_tokens`), `{"provider": {"order": ["anthropic"]}}` for OpenRouter, `{"output_config": {"effort": "high"}}` for Anthropic, `{"thinkingConfig": {"thinkingLevel": "high"}}` for Gemini (merged into its `GenerateContentConfig`), `{"inferenceConfig": {"temperature": 0.2}, "guardrailConfig": {...}}` for Bedrock's `Converse`. They override ScribBot's defaults; `model`, `messages`, `system` and the output format are always ScribBot's (ignored with a `[summarize]` warning). The endpoint rejects fields it doesn't know. Mistakes in either are reported by `/status` and **Test summaries**, and refused by the Console when saving; neither is shown back by `/status`. The CLI providers don't use them.
 
-`codex`, `antigravity`, `claude-code` and `grok-cli` run the CLI once per summary pass (`codex exec`, `agy --print`, `claude -p`, `grok --prompt-file`) in an empty temp folder with its sandbox on (Claude Code runs with no tools, MCP servers, skills, hooks or settings files, and doesn't save the session; not `--bare`, which would ignore the Claude sign-in. Grok runs with no tools, web search, subagents or plan mode, in `dontAsk` permission mode), the prompt on stdin and the JSON Schema enforced by the CLI. Usage counts against that account's plan, not an API key. Each run starts an agent, so summaries take longer than through an API. The CLI gets none of ScribBot's environment (so no Discord token, API token, Foundry password or API key): only `PATH`, the home and temp folders, locale, proxy and CA settings, `XDG_*`, the D-Bus address on Linux `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. It is started without a shell, as an absolute path. An npm install's Windows wrapper (`codex.cmd`) is run as `node <its script>` with the bot's Node, never through `cmd.exe`; other `.cmd`, `.bat` and `.ps1` files are refused. Set `LLM_CLI_PATH` (an `.exe`, a program, or a `.js` file) when the CLI isn't on the bot's `PATH` as `codex`, `agy`, `claude` or `grok`; `/status` only checks that it can be found, not that it's signed in. The effort hint becomes Codex's `model_reasoning_effort` or `agy --effort` (left out for Antigravity model ids that already name a level, like `gemini-3.8-flash-high`).
+`codex`, `antigravity`, `claude-code` and `grok-cli` run the CLI once per summary pass (`codex exec`, `agy --print`, `claude -p`, `grok --prompt-file`) in an empty temp folder with its sandbox on (Claude Code runs with no tools, MCP servers, skills, hooks or settings files, and doesn't save the session; not `--bare`, which would ignore the Claude sign-in. Grok runs with no tools, web search, subagents or plan mode, in `dontAsk` permission mode), the prompt on stdin and the JSON Schema enforced by the CLI. Usage counts against that account's plan, not an API key. Each run starts an agent, so summaries take longer than through an API. The CLI gets none of ScribBot's environment (so no Discord token, API token, Foundry password or API key): only `PATH`, the home and temp folders, locale, proxy and CA settings, `XDG_*`, the D-Bus address on Linux, `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. It is started without a shell, as an absolute path. An npm install's Windows wrapper (`codex.cmd`) is run as `node <its script>` with the bot's Node, never through `cmd.exe`; other `.cmd`, `.bat` and `.ps1` files are refused. Set `LLM_CLI_PATH` (an `.exe`, a program, or a `.js` file) when the CLI isn't on the bot's `PATH` as `codex`, `agy`, `claude` or `grok`; `/status` only checks that it can be found, not that it's signed in. The effort hint becomes Codex's `model_reasoning_effort` or `agy --effort` (left out for Antigravity model ids that already name a level, like `gemini-3.8-flash-high`).
 
 Long sessions are summarized in two passes. Each ~25-minute chunk (`SUMMARY_CHUNK_MINUTES`) is turned into structured notes, separating in-character from out-of-character speech. The notes are then merged into the final summary. Output is schema-constrained JSON (see `shared/schemas/`).
 
@@ -277,14 +308,36 @@ python .claude/skills/summarize-session/verify.py data/campaigns/<world>/session
 ```
 If the transcript uses nicknames or names of people who aren't in Discord or Foundry ("Becca", "Robbie"), `prepare.py` stops with exit code 2 and suggests who each one is. Confirm with `--nickname "Becca=Alessandra Deiana"` (or `absent` / `not-a-person`), or answer the prompts when run in a terminal. Answers are kept in `data/nicknames.json`. It stops the same way when the recording marks more than one person as GM (a player whose Foundry user has GM rights is one): confirm who runs the game and who plays a character with `--role "<Discord name>=GM"` or `--role "<Discord name>=<character>"`; it suggests the character the campaign maps them to, asks again for every game, and keeps a game's answers beside its story in `story/roles.json`. `prepare.py` starts `summary.story.md` from the skill's `template.md` (whose headings fix the sections) and never overwrites one that exists; delete it to start over. The pack names the Foundry game system and the spells and abilities cast, so the story can name the spells that turn a scene (Implosion, Power Word Blind) while telling the rest by their effect. `PROMPT.md` holds the instructions for the writing model. See the skill's `SKILL.md` for small-context models and the hallucination rules.
 
-**Let the bot write it.** The Console's **Write summary** button (a session's details or its ⋯ menu; **Rewrite summary…** once there is one), or `/scrib summarize what:story`, has the bot do all of the above with the configured LLM (`LLM_PROVIDER`): it runs `prepare.py --unconfirmed-ok --json` (names nobody has confirmed are treated as real people and kept out of the story). When the recording marks more than one person as GM, the Console first asks **Who ran session N?**: for each of them, "Game master" or the character they play, with the character the campaign maps them to suggested. It asks for every session, and the answers go to `prepare.py` as `--role`. From Discord nobody can be asked, so the session's earlier answers are used, else the suggestions (logged, sends the campaign's writing prompt with the pack and the filled-in template, runs `verify.py`, and gives the model up to two rounds to fix what it finds. A story that still fails is saved anyway; the session's notice in the Console lists the problems for the reviewer, and `story/verify.json` keeps the last check. With a CLI provider (`codex`, `antigravity`, `claude-code`, `grok-cli`), the bot then asks that CLI to make the banner picture from the campaign's image prompt with its own image tool: it runs in an empty temp folder it may write to, the picture is checked to be an image, saved next to the story as `banner.png` and linked under the title (shown in the review preview, copied into Foundry on import). A CLI without an image tool (Claude Code, or one whose tool is off) answers that it can't, and the session's notice says so; it's never drawn any other way. API providers aren't asked. A story or banner already there is copied to `story/previous/` first. The session shows "summarizing" meanwhile, and the text channel is told when it's ready (never its text). The scripts run with `worker\.venv`'s Python, else `py -3` (Windows) or `python3`. It's held for review like any story. To confirm nicknames first, run `prepare.py` by hand once (see the skill's `SKILL.md`, step 1); the answers are kept for every later run.
+**Let the bot write it.** The Console's **Write summary** button (a session's details or its ⋯ menu; **Rewrite summary…** once there is one), or `/scrib summarize what:story`, has the bot do all of the above with the configured LLM (`LLM_PROVIDER`): it runs `prepare.py --unconfirmed-ok --json` (names nobody has confirmed are treated as real people and kept out of the story). When the recording marks more than one person as GM, the Console first asks **Who ran session N?**: for each of them, "Game master" or the character they play, with the character the campaign maps them to suggested. It asks for every session, and the answers go to `prepare.py` as `--role`. From Discord nobody can be asked, so the session's earlier answers are used, else the suggestions (logged). The bot then sends the campaign's writing prompt with the pack and the filled-in template, runs `verify.py`, and gives the model up to two rounds to fix what it finds. A story that still fails is saved anyway; the session's notice in the Console lists the problems for the reviewer, and `story/verify.json` keeps the last check. With a CLI provider (`codex`, `antigravity`, `claude-code`, `grok-cli`), the bot then asks that CLI to make the banner picture from the campaign's image prompt with its own image tool: it runs in an empty temp folder it may write to, the picture is checked to be an image, saved next to the story as `banner.png` and linked under the title (shown in the review preview, copied into Foundry on import). A CLI without an image tool (Claude Code, or one whose tool is off) answers that it can't, and the session's notice says so; it's never drawn any other way. API providers aren't asked. A story or banner already there is copied to `story/previous/` first. The session shows "summarizing" meanwhile, and the text channel is told when it's ready (never its text). The scripts run with `worker\.venv`'s Python, else `py -3` (Windows) or `python3`. It's held for review like any story. To confirm nicknames first, run `prepare.py` by hand once (see the skill's `SKILL.md`, step 1); the answers are kept for every later run.
 
 Once a story is approved ([Reviewing before Foundry](#reviewing-before-foundry); the Console's **Approve and post** sends it), import it into Foundry with `/scrib story [session]` (default: the latest session with one), the journal directory's **Import ScribBot Session** button (pick "story"), `POST /sessions/<id>/story/import`, or a macro: `game.modules.get("scribbot-bridge").api.importStory("latest")`. It becomes its own journal entry, "Session 12 + 13: <title>", one page per section, in the same folder and with the same player permissions as summaries; importing again replaces its pages. A story stitched from two sessions is found from either. Images on a line of their own next to the story (`![alt](banner.png)`) are copied into Foundry's User Data as `scribbot/<session id>/<file>`, one folder per session, by the bridge client, which needs Foundry's **Upload New Files** permission (GMs have it; for a player or the headless ScribBot user, allow it in User Management). Foundry lets only GMs create folders, so a player bridge asks the GM's client to create the session's folder; with no GM online the images go into the world's `assets` folder as `scribbot-<session id>-<file>`. Without upload permission the story is imported without images. Needs module 0.6.2 or later.
 
+## Dependencies
+
+The install script and the manual steps install everything below; nothing is vendored in the repository.
+
+| Part | Declared in | Installed by | What it pulls in |
+|---|---|---|---|
+| Bot | `bot/package.json`, pinned by `bot/package-lock.json` | `npm install` in `bot/` | discord.js and `@discordjs/voice`, Fastify, better-sqlite3, Zod, and the LLM SDKs (Anthropic, openai, `@google/genai`, AWS Bedrock). `playwright-core` is optional, for the headless Foundry client; it uses the Edge or Chrome already installed |
+| Worker | `worker/pyproject.toml` (minimum versions) | `pip install -e .` in `worker/` | `cactus-needle` (Whistle), FastAPI, uvicorn, Pydantic, NumPy, python-dotenv |
+| Worker extras | the same file, under `[project.optional-dependencies]` | `pip install -e ".[whisper]"`, `".[whisper,cuda]"`, `".[dev]"` | `faster-whisper`; the NVIDIA cuBLAS and cuDNN wheels; pytest and httpx for the tests |
+| Console | none | nothing | Python's standard library only |
+| Foundry module | `foundry-module/module.json` | Foundry, from the manifest URL | Nothing but Foundry v12 or v13 |
+| Story skill | none | nothing | Python's standard library only |
+
+The speech models aren't part of the packages: `cactus-needle` and `faster-whisper` download them on first use (`python -m scribworker.check` does it ahead of time). The versions ScribBot is tested with are listed in `docs/design.md` §2.
+
 ## Development
+
+The architecture, data model and APIs are in [`docs/design.md`](docs/design.md); the conventions the code follows are in [`CLAUDE.md`](CLAUDE.md). Run all three test suites and the typecheck before sending a change.
+
 ```sh
 cd bot && npm test && npm run typecheck      # vitest (also tests foundry-module/scripts/journal.js)
 cd worker && .venv\Scripts\python -m pytest
 cd console && ..\worker\.venv\Scripts\python -m pytest
 cd bot && npm run schemas                    # regenerate shared/schemas from the zod definitions
 ```
+
+## Licence
+
+ScribBot is proprietary: copyright © 2026–2027 datamass01, all rights reserved. The source is published to be read. Installing, running, copying or changing it needs the owner's written permission; see [`LICENSE`](LICENSE), and open an issue to ask. The packages it depends on remain under their own licences.

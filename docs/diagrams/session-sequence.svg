@@ -130,11 +130,11 @@
   <text x="342" y="886" class="m">verify quotes; write summary.json/.md</text>
 
   <!-- Deliver -->
-  <text x="985" y="912" text-anchor="end" class="phase">DELIVER</text>
+  <text x="985" y="912" text-anchor="end" class="phase">REVIEW + DELIVER</text>
   <path d="M300,922 H92" class="msg"/>
-  <text x="195" y="916" text-anchor="middle" class="m">embed + summary.md</text>
+  <text x="195" y="916" text-anchor="middle" class="m">"Summary ready for review"</text>
   <path d="M300,952 H698" class="msg"/>
-  <text x="500" y="946" text-anchor="middle" class="code">WS summary.ready</text>
+  <text x="500" y="946" text-anchor="middle" class="code">once approved: WS summary.ready</text>
   <path d="M700,982 H302" class="msg"/>
   <text x="500" y="976" text-anchor="middle" class="code">GET /sessions/:id/summary + /transcript</text>
   <path d="M300,1010 H698" class="ret"/>
