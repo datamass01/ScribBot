@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 580" width="980" height="580" role="img" aria-labelledby="title desc">
   <title id="title">ScribBot component architecture</title>
-  <desc id="desc">Discord, the Node.js bot with its optional headless Foundry client, the Python transcription worker, the LLM provider, FoundryVTT, the optional watchdog and the on-disk data folder, with the calls between them.</desc>
+  <desc id="desc">Discord, the Node.js bot with its optional headless Foundry client, the Python transcription worker, the LLM provider, FoundryVTT, the optional Console and the on-disk data folder, with the calls between them.</desc>
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
@@ -21,10 +21,10 @@
 
   <rect x="0" y="0" width="980" height="580" fill="#ffffff"/>
 
-  <!-- Discord + campaign + watchdog (left) -->
+  <!-- Discord + campaign + Console (left) -->
   <rect x="20" y="60" width="200" height="70" rx="8" fill="#eef0ff" stroke="#5865f2" stroke-width="1.4"/>
   <text x="120" y="88" text-anchor="middle" class="h">Discord text channel</text>
-  <text x="120" y="106" text-anchor="middle" class="s">/scrib commands · summary embed</text>
+  <text x="120" y="106" text-anchor="middle" class="s">/scrib commands · status notices</text>
 
   <rect x="20" y="150" width="200" height="70" rx="8" fill="#eef0ff" stroke="#5865f2" stroke-width="1.4"/>
   <text x="120" y="178" text-anchor="middle" class="h">Discord voice channel</text>
@@ -32,13 +32,13 @@
 
   <rect x="20" y="310" width="200" height="70" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.4"/>
   <text x="120" y="334" text-anchor="middle" class="h">campaign/</text>
-  <text x="120" y="352" text-anchor="middle" class="s">glossary.md · context.md</text>
-  <text x="120" y="368" text-anchor="middle" class="s">local; copied from *.example.md</text>
+  <text x="120" y="352" text-anchor="middle" class="s">glossary.md · context.md · prompts</text>
+  <text x="120" y="368" text-anchor="middle" class="s">local; shared or per campaign</text>
 
   <rect x="20" y="450" width="200" height="70" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.4" stroke-dasharray="5 3"/>
-  <text x="120" y="474" text-anchor="middle" class="h">monitor/ · watchdog :7422</text>
-  <text x="120" y="492" text-anchor="middle" class="s">optional, read-only</text>
-  <text x="120" y="508" text-anchor="middle" class="s">fallback page while the bot is down</text>
+  <text x="120" y="474" text-anchor="middle" class="h">console/ · Console :7422</text>
+  <text x="120" y="492" text-anchor="middle" class="s">optional; uses the bot's /admin API</text>
+  <text x="120" y="508" text-anchor="middle" class="s">also edits .env and campaign notes</text>
 
   <!-- Bot container -->
   <rect x="265" y="25" width="400" height="385" rx="10" fill="#eef7f0" stroke="#2da44e" stroke-width="1.4"/>
@@ -80,9 +80,9 @@
   <!-- Data dir -->
   <rect x="285" y="430" width="365" height="90" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.4"/>
   <text x="467" y="451" text-anchor="middle" class="h">data/  (git-ignored)</text>
-  <text x="467" y="469" text-anchor="middle" class="s">scribbot.db · foundry-actors.json · logs/</text>
-  <text x="467" y="487" text-anchor="middle" class="s">sessions/&lt;id&gt;/: timeline (+ .segments.jsonl) · audio/*.wav</text>
-  <text x="467" y="505" text-anchor="middle" class="s">transcript · chatlog · actors · notes · summary</text>
+  <text x="467" y="469" text-anchor="middle" class="s">scribbot.db · foundry-actors.json · logs/ · trash/</text>
+  <text x="467" y="487" text-anchor="middle" class="s">campaigns/&lt;world&gt;/sessions/&lt;id&gt;/recordings/: timeline · audio</text>
+  <text x="467" y="505" text-anchor="middle" class="s">per game: transcript · chatlog · actors · summary · story/</text>
 
   <!-- Right side -->
   <rect x="705" y="35" width="255" height="100" rx="8" fill="#fdf0f0" stroke="#cf222e" stroke-width="1.4"/>
@@ -101,8 +101,8 @@
 
   <rect x="705" y="335" width="255" height="75" rx="8" fill="#f5f0fe" stroke="#8250df" stroke-width="1.4"/>
   <text x="832" y="360" text-anchor="middle" class="h">LLM provider</text>
-  <text x="832" y="378" text-anchor="middle" class="s">Anthropic Claude · xAI Grok</text>
-  <text x="832" y="395" text-anchor="middle" class="s">any OpenAI-compatible endpoint</text>
+  <text x="832" y="378" text-anchor="middle" class="s">Claude · Grok · Gemini · Azure · Bedrock</text>
+  <text x="832" y="395" text-anchor="middle" class="s">OpenAI-compatible · or a signed-in CLI</text>
 
   <!-- Arrows -->
   <path d="M222,85 H283" class="ln both"/>
@@ -145,6 +145,6 @@
   <path d="M222,505 H283" class="ln dash"/>
   <text x="251" y="499" text-anchor="middle" class="lbl">reads</text>
 
-  <text x="20" y="550" class="s">Arrows show calls and data flow; dashed boxes are optional. The bot API (7420), worker (7421) and watchdog (7422) bind to 127.0.0.1 by default.</text>
+  <text x="20" y="550" class="s">Arrows show calls and data flow; dashed boxes are optional. The bot API (7420), worker (7421) and Console (7422) bind to 127.0.0.1 by default.</text>
   <text x="20" y="567" class="s">Audio never leaves the machine; only transcript text goes to the LLM.</text>
 </svg>

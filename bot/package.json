@@ -2,7 +2,8 @@
   "name": "scribbot",
   "version": "0.1.0",
   "private": true,
-  "description": "Discord bot that records RPG sessions, transcribes them with Whisper, and summarizes them into FoundryVTT.",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "description": "Discord bot that records RPG sessions, transcribes them locally with Cactus Whistle or Whisper, and writes them up into FoundryVTT.",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {

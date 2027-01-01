@@ -1,0 +1,75 @@
+ScribBot Non-Commercial Licence
+
+Copyright (c) 2026-2027 datamass01. All rights reserved.
+
+This software, its source code, documentation, diagrams and other files in
+this repository (the "Software") are proprietary. They are licensed, not
+sold, on the terms below.
+
+1. What you may do
+
+   You may download, install and run the Software, and make the copies
+   needed to do so, free of charge, for non-commercial purposes only.
+
+   "Non-commercial" means personal and hobby use: for example, recording,
+   transcribing and summarising the tabletop game sessions of your own
+   gaming group. You may set the Software up for your own use by editing
+   its configuration and campaign files (such as .env and the files under
+   campaign/).
+
+2. What you may not do without written permission
+
+   a. Use the Software for a commercial purpose. That includes using it in
+      or for a business, offering it or its output as part of a paid
+      product or service, and running it for others in return for payment.
+
+      Paid game mastering is a commercial purpose. If you are paid to run
+      a game, whether per session, by subscription, through tips or
+      donations asked for in return for the game, or through a platform
+      that takes payment for it, you need written permission to use the
+      Software for that game. This applies even if you use the Software
+      free of charge for your other, unpaid games. Players sharing the
+      ordinary costs of a game among themselves (for example food, a venue
+      or a hosting subscription), with nobody paid to run it, is not a
+      commercial purpose.
+   b. Distribute, publish, sublicense, sell, rent or host the Software, or
+      any part of it, for others, other than by forking this repository on
+      GitHub as GitHub's Terms of Service allow.
+   c. Modify the Software or create works derived from it, other than the
+      configuration described in section 1.
+   d. Remove or alter any copyright or licence notice.
+
+   To ask for permission, open an issue at
+   https://github.com/datamass01/ScribBot/issues.
+
+3. Ownership
+
+   The copyright holder keeps all rights not expressly granted here. This
+   licence grants no rights in any patent, trade mark or name.
+
+4. Third-party components
+
+   The packages and models the Software depends on are the property of
+   their owners and remain under their own licences. You are responsible
+   for complying with them.
+
+5. Your responsibilities
+
+   You are responsible for how you use the Software, including telling the
+   people you record and obtaining any consent the law where you live
+   requires.
+
+6. Ending
+
+   This licence ends automatically if you break its terms. When it ends you
+   must stop using the Software and delete your copies.
+
+7. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+   NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR
+   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+   ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+   OTHER DEALINGS IN THE SOFTWARE.
