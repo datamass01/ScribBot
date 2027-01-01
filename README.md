@@ -340,4 +340,4 @@ cd bot && npm run schemas                    # regenerate shared/schemas from th
 
 ## Licence
 
-ScribBot is proprietary (copyright © 2026–2027 datamass01, all rights reserved) and free to install and run for non-commercial use: your own gaming group, as a hobby. Commercial use, redistribution and modified versions need the owner's written permission; open an issue to ask. The full terms are in [`LICENSE`](LICENSE). The packages it depends on remain under their own licences.
+ScribBot is proprietary (copyright © 2026–2027 datamass01, all rights reserved) and free to install and run for non-commercial use: your own gaming group, as a hobby. Commercial use, redistribution and modified versions need the owner's written permission; open an issue to ask. Running a game you are paid to run (a paid game master, whether per session, by subscription or through a platform) counts as commercial; a group sharing the ordinary costs of its own game does not. The full terms are in [`LICENSE`](LICENSE). The packages it depends on remain under their own licences.
